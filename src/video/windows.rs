@@ -116,6 +116,8 @@ struct Pipeline {
     duplication: IDXGIOutputDuplication,
     /// The latest desktop image (BGRA, desktop size).
     desktop: ID3D11Texture2D,
+    /// An HDR screen: its 16-bit float image, and the pass that makes `desktop` of it.
+    hdr: Option<(ID3D11Texture2D, super::hdr::ToneMap)>,
     video_context: ID3D11VideoContext,
     processor: ID3D11VideoProcessor,
     input_view: ID3D11VideoProcessorInputView,
@@ -175,9 +177,23 @@ impl Pipeline {
             let _ = mt.SetMultithreadProtected(TRUE);
 
             let output1: IDXGIOutput1 = output.cast().map_err(err("this Windows can't capture the screen"))?;
-            let duplication = output1.DuplicateOutput(&device).map_err(err(
-                "couldn't capture the screen (another app may be capturing it, or the lock screen or an administrator prompt is up)",
-            ))?;
+            // An HDR screen is captured as 16-bit floats and converted (hdr.rs); without the
+            // shaders or the newer capture, it takes the plain one, too bright but working.
+            let hdr_shaders = if super::hdr::is_hdr(&output) {
+                super::hdr::Shaders::new(&device).map_err(|e| crate::warn!("This screen is in HDR, but {e}; its picture will look too bright.")).ok()
+            } else {
+                None
+            };
+            let float_capture = hdr_shaders.as_ref().and_then(|_| {
+                output.cast::<IDXGIOutput5>().ok().and_then(|o| o.DuplicateOutput1(&device, 0, &[DXGI_FORMAT_R16G16B16A16_FLOAT]).ok())
+            });
+            let hdr_shaders = hdr_shaders.filter(|_| float_capture.is_some());
+            let duplication = match float_capture {
+                Some(d) => d,
+                None => output1.DuplicateOutput(&device).map_err(err(
+                    "couldn't capture the screen (another app may be capturing it, or the lock screen or an administrator prompt is up)",
+                ))?,
+            };
             let dd = duplication.GetDesc();
             let (dw, dh) = (dd.ModeDesc.Width, dd.ModeDesc.Height);
             // A display turned to portrait delivers its image as the panel scans it out: turn it back.
@@ -215,6 +231,16 @@ impl Pipeline {
             let height = (((uh as f64 * scale) as u32) & !1).max(256);
 
             let desktop = texture(&device, dw, dh, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET)?;
+            let hdr = match hdr_shaders {
+                Some(shaders) => {
+                    let frame = texture(&device, dw, dh, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE)?;
+                    let scale = super::hdr::white_scale(&desc.DeviceName);
+                    let pass = super::hdr::ToneMap::new(&device, shaders, &frame, &desktop, scale)?;
+                    crate::say!("This screen is in HDR: its picture is converted for the device, with Windows' SDR white at {} nits.", (80.0 / scale).round());
+                    Some((frame, pass))
+                }
+                None => None,
+            };
             let video_device: ID3D11VideoDevice = device.cast().map_err(err("no video processor"))?;
             let video_context: ID3D11VideoContext = context.cast().map_err(err("no video processor"))?;
             let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
@@ -291,7 +317,7 @@ impl Pipeline {
             hub.stream_changed.store(true, Ordering::SeqCst);
             crate::say!("Streaming {}: {uw}×{uh} as {width}×{height} at up to {fps} fps, HEVC on {}.", if window.is_some() { "a window" } else { "the screen" }, encoder.name);
             Ok(Pipeline {
-                _device: device, context, duplication, desktop, video_context, processor,
+                _device: device, context, duplication, desktop, hdr, video_context, processor,
                 input_view: input_view.ok_or("video processor input")?, surfaces, next_surface: 0, encoder,
                 fps,
                 encoded: (uw as i32, uh as i32),
@@ -312,7 +338,14 @@ impl Pipeline {
         // A keyframe asked of the encoder, and how many had come out by then.
         let mut key_asked: Option<(Instant, u64)> = None;
         let mut resized: Option<Instant> = None;
+        // A screen where nothing changes never sends a first image: ask what streams to draw again.
+        let started = Instant::now();
+        let mut nudged: Option<Instant> = None;
         while hub.wanted() {
+            if !have_image && nudged.map_or(started.elapsed() > Duration::from_millis(300), |t| t.elapsed() > Duration::from_secs(1)) {
+                crate::catalog::platform::repaint(self.window.map(|w| w.0));
+                nudged = Some(Instant::now());
+            }
             if hub.restart_picture.swap(false, Ordering::SeqCst) {
                 return Ok(()); // new settings: the next pipeline takes them
             }
@@ -349,10 +382,18 @@ impl Pipeline {
                         if info.PointerShapeBufferSize > 0 {
                             pointer_shape(&self.duplication, &info, hub);
                         }
-                        if info.LastPresentTime != 0 || !have_image {
+                        // A frame with no present time carries only the pointer: its image can be
+                        // blank, and taking it as the first one left a quiet screen black for good.
+                        if info.LastPresentTime != 0 {
                             if let Some(r) = resource {
                                 let t: ID3D11Texture2D = r.cast().map_err(err("desktop image"))?;
-                                self.context.CopyResource(&self.desktop, &t);
+                                match &self.hdr {
+                                    Some((frame, pass)) => {
+                                        self.context.CopyResource(frame, &t);
+                                        pass.draw(&self.context);
+                                    }
+                                    None => self.context.CopyResource(&self.desktop, &t),
+                                }
                                 have_image = true;
                                 dirty = true;
                             }

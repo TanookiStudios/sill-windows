@@ -6,6 +6,8 @@ use crate::server::Hub;
 use std::sync::{Arc, Mutex};
 
 #[cfg(windows)]
+mod hdr;
+#[cfg(windows)]
 mod windows;
 
 #[cfg_attr(not(windows), allow(dead_code))]

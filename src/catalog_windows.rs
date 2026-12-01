@@ -337,6 +337,18 @@ pub fn launch(path: &str) -> bool {
     unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL).0 as isize > 32 }
 }
 
+/// Asks a window (None or a display: every window) to draw itself again, so a screen where nothing
+/// changes hands the capture its first image.
+pub fn repaint(id: Option<u32>) {
+    let flags = RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN;
+    unsafe {
+        let _ = match id.filter(|&i| i < DISPLAY_BASE) {
+            Some(i) => RedrawWindow(hwnd(i), None, None, flags),
+            None => RedrawWindow(HWND::default(), None, None, flags),
+        };
+    }
+}
+
 /// Brings a window forward, since a window streams by showing it on the screen.
 pub fn focus(id: u32) {
     if id >= DISPLAY_BASE {
@@ -388,11 +400,18 @@ pub fn fit(id: u32, width: f64, height: f64) {
             return; // resizing waits on the program, and a frozen one never answers
         }
         let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(h).max(96) as f64;
-        let (sw, sh) = (GetSystemMetrics(SM_CXMAXIMIZED) as f64, GetSystemMetrics(SM_CYMAXIMIZED) as f64);
-        let (w, ht) = ((width * dpi / 96.0).clamp(320.0, sw), (height * dpi / 96.0).clamp(240.0, sh));
+        // The window stays on its own monitor, within that monitor's work area: the main one's
+        // size and position moved windows off a second monitor.
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            return;
+        }
+        let work = info.rcWork;
+        let (sw, sh) = ((work.right - work.left) as f64, (work.bottom - work.top) as f64);
+        let (w, ht) = ((width * dpi / 96.0).clamp(320.0_f64.min(sw), sw), (height * dpi / 96.0).clamp(240.0_f64.min(sh), sh));
         let mut r = RECT::default();
         if GetWindowRect(h, &mut r).is_ok() {
-            let (x, y) = (r.left.clamp(0, (sw - w) as i32), r.top.clamp(0, (sh - ht) as i32));
+            let (x, y) = (r.left.clamp(work.left, work.right - w as i32), r.top.clamp(work.top, work.bottom - ht as i32));
             let _ = SetWindowPos(h, None, x, y, w as i32, ht as i32, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
         }
     }

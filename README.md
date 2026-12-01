@@ -113,6 +113,14 @@ the PC quit.
 
 ## If something goes wrong
 
+- **Windows says "Smart App Control blocked an app that may be unsafe"** and there's no Run anyway
+  button. Smart App Control only lets signed programs run, and Sill for Windows isn't signed yet.
+  The only way past it today is to turn Smart App Control off: open **Start**, type **Smart App
+  Control**, open it, and choose **Off**. Think first: on many PCs it can't be turned back on without
+  reinstalling Windows. A signed version would fix this properly.
+- **An HDR screen looks too bright on the iPad.** From 0.1.2 Sill converts an HDR screen's picture
+  for the device, using the **SDR content brightness** in Windows' display settings as white. The
+  black window says so when it does. If the picture is still too bright or too dark, send the log.
 - **The PC isn't in the iPad's list.** Check both are on the same Wi‑Fi. If the black window says
   Windows calls this network **Public**, open **Settings**, then **Network & internet**, then **Wi‑Fi**
   (or **Ethernet**), then your network's properties, and choose **Private network**. Then check the firewall:
