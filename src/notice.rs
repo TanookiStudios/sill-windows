@@ -242,7 +242,10 @@ mod imp {
     pub fn show(notice: Notice) -> Option<usize> {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
-            let Ok(module) = GetModuleHandleW(PCWSTR::null()) else { return None };
+            let Ok(module) = GetModuleHandleW(PCWSTR::null()) else {
+                crate::warn!("Couldn't open the “{}” window: no module handle.", notice.title);
+                return None;
+            };
             let instance: HINSTANCE = module.into();
             let class = w!("SillNotice");
             let wc = WNDCLASSW {
@@ -253,7 +256,10 @@ mod imp {
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 ..Default::default()
             };
-            let _ = RegisterClassW(&wc); // already registered by an earlier window: fine
+            if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                crate::warn!("Couldn't open the “{}” window: {}.", notice.title, windows::core::Error::from_win32());
+                return None;
+            }
             let l = layout(&notice);
             let title: Vec<u16> = notice.title.encode_utf16().chain([0]).collect();
             let labels = notice.buttons.clone();
@@ -263,9 +269,15 @@ mod imp {
             let _ = AdjustWindowRect(&mut r, style, false);
             let (w, ht) = (r.right - r.left, r.bottom - r.top);
             let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
-            let Ok(h) = CreateWindowExW(WS_EX_TOPMOST, class, PCWSTR(title.as_ptr()), style, (sw - w) / 2, (sh - ht) / 3, w, ht, None, None, instance, None) else {
-                return None;
+            let h = match CreateWindowExW(WS_EX_TOPMOST, class, PCWSTR(title.as_ptr()), style, (sw - w) / 2, (sh - ht) / 3, w, ht, None, None, instance, None) {
+                Ok(h) => h,
+                Err(e) => {
+                    crate::warn!("Couldn't open the window: {e}.");
+                    STATE.lock().unwrap().take();
+                    return None;
+                }
             };
+            crate::say!("Showing the “{}” window.", String::from_utf16_lossy(&title[..title.len() - 1]));
             for (i, (label, br)) in labels.iter().zip(&l.buttons).enumerate() {
                 let text: Vec<u16> = label.encode_utf16().chain([0]).collect();
                 let _ = CreateWindowExW(

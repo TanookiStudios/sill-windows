@@ -110,10 +110,14 @@ jobs:
           }
           "@
           New-Item -ItemType Directory -Force shots | Out-Null
-          function Snap($title, $name, $seconds) {
+          function Snap($title, $name, $seconds, $p, $logs) {
             $end = (Get-Date).AddSeconds($seconds)
-            do { Start-Sleep -Milliseconds 500; $h = [Win]::FindWindow($null, $title) } while ($h -eq [IntPtr]::Zero -and (Get-Date) -lt $end)
-            if ($h -eq [IntPtr]::Zero) { throw "no window titled '$title' appeared" }
+            do { Start-Sleep -Milliseconds 500; $h = [Win]::FindWindow([NullString]::Value, $title) } while ($h -eq [IntPtr]::Zero -and (Get-Date) -lt $end)
+            if ($h -eq [IntPtr]::Zero) {
+              if ($p) { "SillHost still running: $(-not $p.HasExited); exit code: $($p.ExitCode)" }
+              Get-ChildItem "$logs\Sill-log*.txt" -ErrorAction SilentlyContinue | ForEach-Object { "--- $($_.Name)"; Get-Content $_ }
+              throw "no window titled '$title' appeared"
+            }
             Start-Sleep 1
             $r = New-Object Win+Rect; [Win]::GetWindowRect($h, [ref]$r) | Out-Null
             $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
@@ -123,12 +127,12 @@ jobs:
           # 1. Maddie's note, as the Start menu opens it.
           $env:SILL_HOME = "$env:RUNNER_TEMP\about"
           $p = Start-Process target\release\SillHost.exe -ArgumentList '--about' -PassThru
-          Snap 'About Maddie' 'about-maddie' 15; Stop-Process $p
+          Snap 'About Maddie' 'about-maddie' 15 $p 'target\release'; Stop-Process $p
           # 2. The ask, as Sill starts after five sessions.
           $env:SILL_HOME = "$env:RUNNER_TEMP\ask"; New-Item -ItemType Directory -Force $env:SILL_HOME | Out-Null
           '{"sessions":5,"ask_after":0,"never_ask":false}' | Set-Content "$env:SILL_HOME\prefs.json"
           $p = Start-Process target\release\SillHost.exe -ArgumentList '--port','18101','--no-update-check' -PassThru
-          Snap 'A note from Maddie' 'support-prompt' 20; Stop-Process $p
+          Snap 'A note from Maddie' 'support-prompt' 20 $p 'target\release'; Stop-Process $p
           # 3. The update offer: a copy of this build in its own folder, offered "9.9.9" from a local feed.
           $dir = "$env:RUNNER_TEMP\upd"; New-Item -ItemType Directory -Force "$dir\new" | Out-Null
           Copy-Item target\release\SillHost.exe "$dir\SillHost.exe"; Copy-Item target\release\SillHost.exe "$dir\new\SillHost.exe"
@@ -139,7 +143,7 @@ jobs:
           $env:SILL_TEST_UPDATE_FEED = ([Uri]"$dir\latest.json").AbsoluteUri
           $env:SILL_HOME = "$env:RUNNER_TEMP\updhome"
           $p = Start-Process "$dir\SillHost.exe" -ArgumentList '--port','18102' -PassThru
-          Snap 'Sill for Windows update' 'update-offer' 40; Stop-Process $p
+          Snap 'Sill for Windows update' 'update-offer' 40 $p $dir; Stop-Process $p
           # 4. The real ride: the same offer, answered Update now. The copy must swap itself and start again.
           $env:SILL_TEST_UPDATE_ANSWER = 'now'
           Start-Process "$dir\SillHost.exe" -ArgumentList '--port','18103' | Out-Null
