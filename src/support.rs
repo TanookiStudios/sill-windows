@@ -12,10 +12,10 @@ const DAY: u64 = 24 * 60 * 60;
 
 pub fn note() -> Vec<String> {
     [
-        "I’m Maddie, an autistic developer who cares, maybe a little too much, about getting the small things right.",
-        "I’m a big believer in privacy. Sill for Windows connects your iPad or iPhone straight to your PC, encrypted. No account with me, no server in between, no ads and no tracking.",
-        "Sill for Windows is free, and I want it to stay that way. Your support is what lets me keep making free privacy apps like this one. If Sill for Windows suits you, the rest might too — they’re at madilynthomas.com.",
-        "So, from me to you: thank you. You’re not just using an app — you’re making this whole way of living possible.",
+        "I already used Sill to reach my Mac from my iPad, and I loved it. My Windows PC had nothing like it, so I asked whether Sill could talk to Windows too. This is the answer.",
+        "It’s free and open source, and it’ll stay that way. Your iPad talks straight to your PC, encrypted, with no account and no server in between. Sill itself is Noah Saffer’s work. I built the Windows end.",
+        "If it saves you a few trips to your desk, a tip helps me keep building things like this.",
+        "So, from me to you: thank you for giving it a try.",
     ]
     .map(String::from)
     .to_vec()
@@ -165,7 +165,7 @@ mod tests {
     fn the_note_keeps_maddies_closing() {
         let n = note();
         assert_eq!(n.len(), 4);
-        assert!(n[3].starts_with("So, from me to you: thank you."));
+        assert!(n[3].starts_with("So, from me to you: thank you"));
         assert!(!n.iter().any(|p| p.contains("on my own")), "never \"on my own\"");
     }
 }
