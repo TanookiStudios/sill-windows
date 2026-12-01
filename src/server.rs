@@ -676,6 +676,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(host: Arc<H
     }
     let id = host.hub.register(tx, in_flight.clone());
     crate::say!("{name} connected from {source}.");
+    crate::support::note_session();
     let mut writing = tokio::spawn(write_loop(writer, rx, in_flight));
     let mut last_keyframe_request = 0.0;
     let mut stats_seen = 0u64;

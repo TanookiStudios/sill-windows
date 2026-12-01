@@ -31,6 +31,7 @@ Source: "..\dist\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversio
 
 [Icons]
 Name: "{group}\Sill for Windows"; Filename: "{app}\SillHost.exe"
+Name: "{group}\About Maddie"; Filename: "{app}\SillHost.exe"; Parameters: "--about"
 Name: "{group}\Uninstall Sill for Windows"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Sill for Windows"; Filename: "{app}\SillHost.exe"; Tasks: desktop
 Name: "{userstartup}\Sill for Windows"; Filename: "{app}\SillHost.exe"; Tasks: startup
@@ -39,6 +40,14 @@ Name: "{userstartup}\Sill for Windows"; Filename: "{app}\SillHost.exe"; Tasks: s
 ; Installing runs as administrator, so the firewall rule goes in here and Windows never has to ask.
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""Sill for Windows"" dir=in action=allow program=""{app}\SillHost.exe"" enable=yes profile=private,domain"; Flags: runhidden
 Filename: "{app}\SillHost.exe"; Description: "Start Sill now"; Flags: nowait postinstall skipifsilent unchecked
+; An update from inside Sill (/FROM=version): Sill starts again by itself, as the person, not as administrator.
+Filename: "{app}\SillHost.exe"; Parameters: "--updated-from {param:FROM|}"; Flags: nowait runasoriginaluser; Check: IsUpdate
+
+[Code]
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:FROM|}') <> '';
+end;
 
 [UninstallRun]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""Sill for Windows"""; Flags: runhidden; RunOnceId: "firewall"

@@ -108,7 +108,7 @@ impl Drop for Host {
 fn start(home: &Path, port: u16, code: &Path) -> Host {
     let _ = std::fs::remove_file(code);
     let mut child = Command::new(env!("CARGO_BIN_EXE_SillHost"))
-        .args(["--port", &port.to_string(), "--name", "E2E PC"])
+        .args(["--port", &port.to_string(), "--name", "E2E PC", "--no-update-check"])
         .env("SILL_HOME", home)
         .env("SILL_TEST_CODE_FILE", code)
         .stdout(Stdio::piped())

@@ -111,6 +111,22 @@ Ctrl+V, Ctrl+Z, Ctrl+S and Alt+Tab do on Windows.
 To stop, click the black window on the PC and press **Ctrl+C**, or close it. The iPad then says
 the PC quit.
 
+## Updates
+
+Sill for Windows looks for a new version when it starts and twice a day after that. When there is
+one, it downloads it, checks it against the fingerprint GitHub publishes for it, and then shows a
+small window with **Update now** and **Later**. It only asks while no iPad or iPhone is connected.
+**Update now** puts the new version in place and starts Sill again. If you installed Sill with
+SillSetup.exe, Windows asks for permission first, as it does for any installer. To turn update
+checks off, start Sill with `--no-update-check`.
+
+## About Maddie
+
+Sill for Windows is free. **About Maddie** in the Start menu (or `SillHost --about`) shows a short
+note from me with a **Support my work** button. After you've used Sill a few times, the same note
+shows once when Sill starts, with **Maybe later** and **Don't ask again**. It never shows while an
+iPad or iPhone is connected.
+
 ## If something goes wrong
 
 - **Windows says "Smart App Control blocked an app that may be unsafe"** and there's no Run anyway

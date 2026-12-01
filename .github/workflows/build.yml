@@ -77,7 +77,8 @@ jobs:
         shell: pwsh
         run: |
           choco install innosetup --no-progress -y | Out-Null
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\sill.iss
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" installer\sill.iss
           Copy-Item installer\Output\SillSetup.exe dist\SillSetup.exe
       - name: Try the installer, for real
         shell: pwsh
@@ -95,6 +96,65 @@ jobs:
           if ($LASTEXITCODE -eq 0) { throw 'uninstall left the firewall rule behind' }
           $global:LASTEXITCODE = 0
           'Installed and uninstalled cleanly.'
+      - name: Photograph the new windows, and update a copy for real
+        # Not allowed to fail quietly: a missing window or an update that doesn't restart fails the build.
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          Add-Type @"
+          using System; using System.Runtime.InteropServices;
+          public static class Win {
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
+            public struct Rect { public int L, T, R, B; }
+          }
+          "@
+          New-Item -ItemType Directory -Force shots | Out-Null
+          function Snap($title, $name, $seconds) {
+            $end = (Get-Date).AddSeconds($seconds)
+            do { Start-Sleep -Milliseconds 500; $h = [Win]::FindWindow($null, $title) } while ($h -eq [IntPtr]::Zero -and (Get-Date) -lt $end)
+            if ($h -eq [IntPtr]::Zero) { throw "no window titled '$title' appeared" }
+            Start-Sleep 1
+            $r = New-Object Win+Rect; [Win]::GetWindowRect($h, [ref]$r) | Out-Null
+            $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size)
+            $bmp.Save("shots\$name.png"); "photographed $name"
+          }
+          # 1. Maddie's note, as the Start menu opens it.
+          $env:SILL_HOME = "$env:RUNNER_TEMP\about"
+          $p = Start-Process target\release\SillHost.exe -ArgumentList '--about' -PassThru
+          Snap 'About Maddie' 'about-maddie' 15; Stop-Process $p
+          # 2. The ask, as Sill starts after five sessions.
+          $env:SILL_HOME = "$env:RUNNER_TEMP\ask"; New-Item -ItemType Directory -Force $env:SILL_HOME | Out-Null
+          '{"sessions":5,"ask_after":0,"never_ask":false}' | Set-Content "$env:SILL_HOME\prefs.json"
+          $p = Start-Process target\release\SillHost.exe -ArgumentList '--port','18101','--no-update-check' -PassThru
+          Snap 'A note from Maddie' 'support-prompt' 20; Stop-Process $p
+          # 3. The update offer: a copy of this build in its own folder, offered "9.9.9" from a local feed.
+          $dir = "$env:RUNNER_TEMP\upd"; New-Item -ItemType Directory -Force "$dir\new" | Out-Null
+          Copy-Item target\release\SillHost.exe "$dir\SillHost.exe"; Copy-Item target\release\SillHost.exe "$dir\new\SillHost.exe"
+          $sha = (Get-FileHash "$dir\new\SillHost.exe" -Algorithm SHA256).Hash.ToLower()
+          @{ tag_name = 'v9.9.9'; draft = $false; prerelease = $false; body = "Sill for Windows 9.9.9 is a pretend release, for this test.`n`nMore words."
+             assets = @(@{ name = 'SillHost.exe'; browser_download_url = ([Uri]"$dir\new\SillHost.exe").AbsoluteUri; digest = "sha256:$sha" }) } |
+            ConvertTo-Json -Depth 4 | Set-Content "$dir\latest.json"
+          $env:SILL_TEST_UPDATE_FEED = ([Uri]"$dir\latest.json").AbsoluteUri
+          $env:SILL_HOME = "$env:RUNNER_TEMP\updhome"
+          $p = Start-Process "$dir\SillHost.exe" -ArgumentList '--port','18102' -PassThru
+          Snap 'Sill for Windows update' 'update-offer' 40; Stop-Process $p
+          # 4. The real ride: the same offer, answered Update now. The copy must swap itself and start again.
+          $env:SILL_TEST_UPDATE_ANSWER = 'now'
+          Start-Process "$dir\SillHost.exe" -ArgumentList '--port','18103' | Out-Null
+          $end = (Get-Date).AddSeconds(45); $done = $false
+          do { Start-Sleep 1; $done = (Get-ChildItem "$dir\Sill-log*.txt" | Select-String -Pattern 'Updated from \d' -Quiet) } while (-not $done -and (Get-Date) -lt $end)
+          Get-ChildItem "$dir\Sill-log*.txt" | ForEach-Object { "--- $($_.Name)"; Get-Content $_ }
+          Get-Process SillHost -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $done) { throw 'the update did not restart Sill' }
+          'The copy updated itself and started again.'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: SillHost-windows

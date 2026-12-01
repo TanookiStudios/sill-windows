@@ -15,6 +15,8 @@ Usage: SillHost [options]
   --name NAME         the name devices show (default: this PC's name)
   --forget-devices    unpair every iPad and iPhone, then exit
   --check             test screen capture and the video encoder, then exit
+  --about             show Maddie's note, then exit
+  --no-update-check   never look for updates
   --help              this text";
 
 fn main() {
@@ -43,10 +45,13 @@ struct Options {
     name: Option<String>,
     forget: bool,
     check: bool,
+    about: bool,
+    update_check: bool,
+    updated_from: Option<String>,
 }
 
 fn options(args: Vec<String>) -> Result<Options, String> {
-    let mut o = Options { port: 7455, bitrate_mbps: None, max_side: 2560, name: None, forget: false, check: false };
+    let mut o = Options { port: 7455, bitrate_mbps: None, max_side: 2560, name: None, forget: false, check: false, about: false, update_check: true, updated_from: None };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut value = |what: &str| it.next().ok_or(format!("{a} needs {what}"));
@@ -57,6 +62,9 @@ fn options(args: Vec<String>) -> Result<Options, String> {
             "--name" => o.name = Some(protocol::safe_label(&value("a name")?, 64)).filter(|n| !n.is_empty()),
             "--forget-devices" => o.forget = true,
             "--check" => o.check = true,
+            "--about" => o.about = true,
+            "--no-update-check" => o.update_check = false,
+            "--updated-from" => o.updated_from = Some(protocol::safe_label(&value("a version")?, 16)),
             "--help" | "-h" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -71,9 +79,21 @@ fn options(args: Vec<String>) -> Result<Options, String> {
 }
 
 fn run(args: Vec<String>) -> Result<(), String> {
-    let o = options(args)?;
+    let o = options(args.clone())?;
     #[cfg(windows)]
     console_setup();
+    if o.about {
+        sill_windows::support::show_note();
+        return Ok(());
+    }
+    // The copy an update replaced, and a moment for it to let go of the network port.
+    if let Some(from) = &o.updated_from {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::fs::remove_file(exe.with_file_name("SillHost.old.exe"));
+        }
+        say!("Updated from {from} to {}.", env!("CARGO_PKG_VERSION"));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
     let trust = identity::Trust::load()?;
     if o.forget {
         let n = trust.count();
@@ -135,6 +155,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
     };
     let host = Arc::new(server::Host::new(identity, trust, name.clone(), launch_id, hub.clone(), input, window.clone(), o.port)?);
     sill_windows::catalog::start(host.clone());
+    if o.update_check {
+        sill_windows::update::start(hub.clone(), args);
+    }
+    sill_windows::support::ask_if_due();
 
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     runtime.block_on(async {
