@@ -215,7 +215,7 @@ mod imp {
         let (left, right) = rows();
         let tall = left.len().max(right.len()) as i32;
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-        let mut r = RECT { left: 0, top: 0, right: scale(COLUMN * 2 + 48), bottom: scale(24 + tall * ROW + 70) };
+        let mut r = RECT { left: 0, top: 0, right: scale(COLUMN * 2 + 72), bottom: scale(24 + tall * ROW + 70) };
         let _ = AdjustWindowRect(&mut r, style, false);
         let (w, ht) = (r.right - r.left, r.bottom - r.top);
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
@@ -261,7 +261,7 @@ mod imp {
             }
         }
         let by = 16 + tall * ROW + 14;
-        let total = COLUMN * 2 + 48;
+        let total = COLUMN * 2 + 72;
         make(w!("BUTTON"), &t("Save"), WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32), total - 24 - 220, by, 104, 32, IDOK.0, normal);
         make(w!("BUTTON"), &t("Cancel"), WS_TABSTOP, total - 24 - 104, by, 104, 32, IDCANCEL.0, normal);
         *CONTROLS.lock().unwrap() = controls;
