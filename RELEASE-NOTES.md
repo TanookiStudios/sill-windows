@@ -1,11 +1,10 @@
-Sill for Windows 0.1.2 fixes second monitors and HDR screens, and adds updates.
+Sill for Windows 0.1.3 fixes sideways screens and windows behind other windows.
 
-- **Second monitors:** windows on a second monitor no longer go black or jump to the main screen when you pick them.
-- **HDR screens:** an HDR screen's picture is converted for the iPad or iPhone, using Windows' "SDR content brightness" as white, instead of coming out far too bright.
-- **Updates:** Sill now looks for new versions by itself. When one is out, it offers it with **Update now** and **Later**, only while no device is connected.
-- **About Maddie:** a short note from the person who makes Sill for Windows, in the Start menu.
+- **Sideways (portrait) screens:** a screen turned on its side no longer shows black. Its picture is turned upright on the graphics chip, and single windows on it now stream on their own too.
+- **Getting back to the main screen:** tapping Desktop after a sideways screen works the first time again.
+- **Windows behind other windows:** picking one now brings it to the front, instead of showing the window that was covering it.
 
-Thank you to the first person who tested Sill for Windows on a real PC and wrote in about all three.
+If you have 0.1.2, Sill offers this update by itself. Thank you, Fabian, for testing all of this on a real PC.
 
 - **SillSetup.exe** is the installer. It sets up the firewall for you. Start here.
 - **SillHost.exe** is the single program, with nothing to install.
