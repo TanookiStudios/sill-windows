@@ -516,12 +516,12 @@ async fn catalog_and_clipboard_on_windows() {
 
     // A window behind another one comes to the front when a device picks it, though Sill isn't the
     // program in front (Windows' foreground rules): otherwise the stream shows the one on top.
-    let plain = |title: &str, sub: &str| {
+    let plain = |title: &str, sub: &str, x: i32| {
         let d = dir.join(sub);
         std::fs::create_dir_all(&d).unwrap();
         let child = Command::new("powershell")
             .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(&probe).arg("-Dir").arg(&d).args(["-Title", title, "-Plain"])
+            .arg(&probe).arg("-Dir").arg(&d).args(["-Title", title, "-Plain", "-X", &x.to_string(), "-Y", "240"])
             .spawn().unwrap();
         let end = Instant::now() + Duration::from_secs(30);
         while !d.join("where.json").exists() && Instant::now() < end {
@@ -529,19 +529,20 @@ async fn catalog_and_clipboard_on_windows() {
         }
         child
     };
-    let mut rear = plain("Sill rear probe", "rear");
-    let mut front = plain("Sill front probe", "front");
+    // Overlapping, the second to the right of the first so its title bar can be clicked.
+    let mut rear = plain("Sill rear probe", "rear", 300);
+    let mut front = plain("Sill front probe", "front", 600);
     seen.remove(&kind::WINDOW_LIST);
     gather(&mut s, 2.5, &mut seen).await;
     let list: serde_json::Value = serde_json::from_slice(seen[&kind::WINDOW_LIST].last().unwrap()).unwrap();
     let find = |t: &str| list["windows"].as_array().unwrap().iter().find(|w| w["title"] == t).unwrap_or_else(|| panic!("{t} listed")).clone();
     let (rear_id, front_id) = (find("Sill rear probe")["id"].as_u64().unwrap() as u32, find("Sill front probe")["id"].as_u64().unwrap() as u32);
     let in_front = || unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as usize as u32;
-    // A click on the front window's title bar, as a person would, puts it in front for sure (both
-    // sit at 300,240; a program that just opened may not get the front by itself).
+    // A click on the front window's title bar, where the other doesn't reach, as a person would:
+    // a program that just opened may not get the front by itself.
     unsafe {
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
-        let _ = windows::Win32::UI::WindowsAndMessaging::SetCursorPos(420, 252);
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetCursorPos(980, 252);
         let click = |f| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: f, ..Default::default() } } };
         SendInput(&[click(MOUSEEVENTF_LEFTDOWN), click(MOUSEEVENTF_LEFTUP)], std::mem::size_of::<INPUT>() as i32);
     }
