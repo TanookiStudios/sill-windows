@@ -195,8 +195,7 @@ pub fn windows() -> Vec<WindowInfo> {
         }
     }
     let extra = displays();
-    // shortcut: All displays stays unlisted until the pipeline draws every monitor (video/windows.rs Other).
-    if false && !extra.is_empty() {
+    if !extra.is_empty() {
         let r = everything();
         out.push(WindowInfo {
             id: ALL_DISPLAYS,

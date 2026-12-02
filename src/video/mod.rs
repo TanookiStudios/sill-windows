@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(windows)]
 mod hdr;
+pub mod soft;
 #[cfg(windows)]
 mod windows;
 

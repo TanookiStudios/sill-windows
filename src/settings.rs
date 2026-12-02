@@ -27,7 +27,7 @@ fn rows() -> (Vec<Row>, Vec<Row>) {
         Row::Choice { key: "language".into(), label: t("Language"), options: languages, current: p.language.clone() },
         Row::Heading(t("Picture")),
         Row::Check { key: "show_pointer", label: t("Show the PC's mouse pointer in the picture"), on: p.show_pointer },
-        Row::Note(t("Quality and frame rate are in the Settings panel of Sill on your iPad.")),
+        Row::Note(t("Quality and frame rate are in Sill’s Settings on the iPad.")),
         Row::Heading(t("Updates")),
         Row::Check { key: "auto_update", label: t("Update automatically while no device is connected"), on: p.auto_update },
         Row::Check { key: "beta", label: t("Get test versions before everyone else"), on: p.beta },

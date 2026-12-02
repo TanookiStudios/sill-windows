@@ -42,6 +42,8 @@ pub fn start(hub: Arc<Hub>, settings: Settings, rect: Arc<Mutex<Rect>>) {
                 }
             }
             let mut last_error = String::new();
+            // Once the graphics chip has turned out to have no HEVC encoder: Windows' software one.
+            let mut software = false;
             loop {
                 if !hub.wanted() {
                     if hub.stream.lock().unwrap().take().is_some() {
@@ -50,7 +52,19 @@ pub fn start(hub: Arc<Hub>, settings: Settings, rect: Arc<Mutex<Rect>>) {
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
                 }
-                match Pipeline::new(&settings, &hub, &rect).and_then(|mut p| p.run(&hub, &rect)) {
+                let result = if software {
+                    super::soft::Soft::new(&hub, &rect).and_then(|mut s| s.run(&hub))
+                } else {
+                    Pipeline::new(&settings, &hub, &rect).and_then(|mut p| p.run(&hub, &rect))
+                };
+                if let Err(e) = &result {
+                    if !software && (e.contains("no hardware HEVC") || e.contains("graphics device didn't start")) {
+                        crate::say!("This PC's graphics chip has no HEVC encoder: trying Windows' software one.");
+                        software = true;
+                        continue;
+                    }
+                }
+                match result {
                     Ok(()) => {}
                     Err(e) => {
                         *hub.video_error.lock().unwrap() = Some(e.clone());
@@ -118,6 +132,8 @@ struct Pipeline {
     desktop: ID3D11Texture2D,
     /// All displays: the other monitors, each drawn into `desktop` at its place.
     others: Vec<Other>,
+    /// Where this monitor is in the picture: (0, 0) except for all displays.
+    main_at: (i32, i32),
     /// An HDR or sideways screen: the captured image, and the pass that makes `desktop` of it
     /// (upright, 8-bit sRGB). None: the capture is copied straight into `desktop`.
     pass: Option<(ID3D11Texture2D, super::hdr::ToneMap)>,
@@ -144,7 +160,6 @@ struct Pipeline {
 }
 
 /// One more monitor in the all-displays picture.
-#[allow(dead_code)] // shortcut: not wired into Pipeline::new yet; finish before listing All displays
 struct Other {
     duplication: IDXGIOutputDuplication,
     frame: ID3D11Texture2D,
@@ -153,13 +168,11 @@ struct Other {
     at: (i32, i32),
 }
 
-#[allow(dead_code)]
 fn union(a: RECT, b: RECT) -> RECT {
     RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
 }
 
 /// This adapter's monitors on the desktop.
-#[allow(dead_code)]
 unsafe fn outputs_of(adapter: &IDXGIAdapter1) -> Vec<(IDXGIOutput, DXGI_OUTPUT_DESC)> {
     let mut v = Vec::new();
     let mut o = 0;
@@ -176,7 +189,6 @@ unsafe fn outputs_of(adapter: &IDXGIAdapter1) -> Vec<(IDXGIOutput, DXGI_OUTPUT_D
 
 /// One more monitor captured for the all-displays picture: in 16-bit float when it's in HDR,
 /// turned upright when it's sideways, drawn at `at`.
-#[allow(dead_code)]
 unsafe fn other(device: &ID3D11Device, output: &IDXGIOutput, desc: &DXGI_OUTPUT_DESC, shaders: &super::hdr::Shaders, desktop: &ID3D11Texture2D, at: (i32, i32)) -> Result<Other> {
     let hdr = super::hdr::is_hdr(output);
     let duplication = match hdr.then(|| output.cast::<IDXGIOutput5>().ok().and_then(|o| o.DuplicateOutput1(device, 0, &[DXGI_FORMAT_R16G16B16A16_FLOAT]).ok())).flatten() {
@@ -223,6 +235,8 @@ impl Pipeline {
             }
             let (adapter, output, desc) = find_output(wanted_bounds.map(|b| ((b.left + b.right) / 2, (b.top + b.bottom) / 2)))?;
             let r = desc.DesktopCoordinates;
+            // All displays: this monitor and the graphics chip's others, side by side.
+            let all = matches!(source, crate::protocol::StreamSource::Window { id } if id == crate::catalog::ALL_DISPLAYS);
             *rect.lock().unwrap() = Rect { left: r.left, top: r.top, width: r.right - r.left, height: r.bottom - r.top };
 
             let mut device = None;
@@ -238,6 +252,13 @@ impl Pipeline {
             // The encoder uses the device from its own threads: Direct3D must lock around every call.
             let mt: ID3D11Multithread = context.cast().map_err(err("Direct3D multithread protection"))?;
             let _ = mt.SetMultithreadProtected(TRUE);
+
+            let found: Vec<(IDXGIOutput, DXGI_OUTPUT_DESC)> = if all { outputs_of(&adapter).into_iter().filter(|(_, d)| d.DesktopCoordinates != r).collect() } else { vec![] };
+            let whole = found.iter().fold(r, |u, (_, d)| union(u, d.DesktopCoordinates));
+            if all {
+                *rect.lock().unwrap() = Rect { left: whole.left, top: whole.top, width: whole.right - whole.left, height: whole.bottom - whole.top };
+            }
+            let main_at = (r.left - whole.left, r.top - whole.top);
 
             let output1: IDXGIOutput1 = output.cast().map_err(err("this Windows can't capture the screen"))?;
             // An HDR screen is captured as 16-bit floats and converted (hdr.rs); without the
@@ -268,11 +289,17 @@ impl Pipeline {
                 DXGI_MODE_ROTATION_ROTATE270 => 3,
                 _ => 0,
             };
-            let (full_w, full_h) = if turn == 1 || turn == 3 { (dh, dw) } else { (dw, dh) };
+            let (full_w, full_h) = if all {
+                ((whole.right - whole.left) as u32, (whole.bottom - whole.top) as u32)
+            } else if turn == 1 || turn == 3 {
+                (dh, dw)
+            } else {
+                (dw, dh)
+            };
             let (mut uw, mut uh) = (full_w, full_h);
             // A window streams as its part of the screen (unless it's mostly off this monitor).
             let mut window = None;
-            if let crate::protocol::StreamSource::Window { id } = source {
+            if let (crate::protocol::StreamSource::Window { id }, false) = (source, all) {
                 if let Some(c) = wanted_bounds.map(|b| clip(b, r)).filter(|c| c.right - c.left >= 64 && c.bottom - c.top >= 64) {
                     uw = (c.right - c.left) as u32;
                     uh = (c.bottom - c.top) as u32;
@@ -295,6 +322,7 @@ impl Pipeline {
             let shaders = match hdr_shaders {
                 Some(s) => Some(s),
                 None if turn != 0 => Some(super::hdr::Shaders::new(&device).map_err(|e| format!("this screen is turned sideways, and {e}"))?),
+                None if all => Some(super::hdr::Shaders::new(&device).map_err(|e| format!("all displays can't be shown together: {e}"))?),
                 // The pointer is drawn over a clean copy each time it moves, so it needs the pass too.
                 None if drawing_pointer => super::hdr::Shaders::new(&device).map_err(|e| crate::warn!("The pointer can't be drawn into the picture: {e}.")).ok(),
                 None => None,
@@ -303,12 +331,25 @@ impl Pipeline {
                 (Some(s), true) => super::hdr::Pointer::new(&device, s.clone(), &desktop).map_err(|e| crate::warn!("The pointer can't be drawn into the picture: {e}.")).ok(),
                 _ => None,
             };
+            let mut others = Vec::new();
+            if let Some(s) = &shaders {
+                for (o, d) in &found {
+                    let at = (d.DesktopCoordinates.left - whole.left, d.DesktopCoordinates.top - whole.top);
+                    match other(&device, o, d, s, &desktop, at) {
+                        Ok(x) => others.push(x),
+                        Err(e) => crate::warn!("A monitor was left out of All displays: {e}."),
+                    }
+                }
+            }
+            if all {
+                crate::say!("Streaming all {} displays side by side.", others.len() + 1);
+            }
             let pass = match shaders {
                 Some(shaders) => {
                     let format = if hdr { DXGI_FORMAT_R16G16B16A16_FLOAT } else { DXGI_FORMAT_B8G8R8A8_UNORM };
                     let frame = texture(&device, dw, dh, format, D3D11_BIND_SHADER_RESOURCE)?;
                     let scale = if hdr { super::hdr::white_scale(&desc.DeviceName) } else { 1.0 };
-                    let pass = super::hdr::ToneMap::new(&device, shaders, &frame, &desktop, scale, hdr, turn)?;
+                    let pass = super::hdr::ToneMap::new(&device, shaders, &frame, &desktop, scale, hdr, turn, main_at)?;
                     if hdr {
                         crate::say!("This screen is in HDR: its picture is converted for the device, with Windows' SDR white at {} nits.", (80.0 / scale).round());
                     }
@@ -393,7 +434,7 @@ impl Pipeline {
             hub.stream_changed.store(true, Ordering::SeqCst);
             crate::say!("Streaming {}: {uw}×{uh} as {width}×{height} at up to {fps} fps, HEVC on {}.", if window.is_some() { "a window" } else { "the screen" }, encoder.name);
             Ok(Pipeline {
-                _device: device, context, duplication, desktop, others: Vec::new(), pass, pointer, pointer_at: None, drawing_pointer, video_context, processor,
+                _device: device, context, duplication, desktop, others, main_at, pass, pointer, pointer_at: None, drawing_pointer, video_context, processor,
                 input_view: input_view.ok_or("video processor input")?, surfaces, next_surface: 0, encoder,
                 fps,
                 bitrate,
@@ -468,7 +509,11 @@ impl Pipeline {
                         }
                         if info.LastMouseUpdateTime != 0 {
                             let p = info.PointerPosition;
-                            self.pointer_at = p.Visible.as_bool().then_some((p.Position.x, p.Position.y));
+                            if p.Visible.as_bool() {
+                                self.pointer_at = Some((p.Position.x + self.main_at.0, p.Position.y + self.main_at.1));
+                            } else if self.others.is_empty() {
+                                self.pointer_at = None; // with all displays, another monitor may have it
+                            }
                             pointer_moved = true;
                         }
                         // A frame with no present time carries only the pointer: its image can be
@@ -488,10 +533,39 @@ impl Pipeline {
                                 pointer_moved = true;
                             }
                         }
+                        // All displays: each other monitor's new image, drawn at its place.
+                        for o in &self.others {
+                            let mut oi = DXGI_OUTDUPL_FRAME_INFO::default();
+                            let mut res: Option<IDXGIResource> = None;
+                            match o.duplication.AcquireNextFrame(0, &mut oi, &mut res) {
+                                Ok(()) => {
+                                    if oi.LastPresentTime != 0 {
+                                        if let Some(r) = res {
+                                            let t: ID3D11Texture2D = r.cast().map_err(err("desktop image"))?;
+                                            self.context.CopyResource(&o.frame, &t);
+                                            o.pass.draw(&self.context);
+                                            dirty = true;
+                                            pointer_moved = true;
+                                        }
+                                    }
+                                    if oi.LastMouseUpdateTime != 0 && oi.PointerPosition.Visible.as_bool() {
+                                        self.pointer_at = Some((oi.PointerPosition.Position.x + o.at.0, oi.PointerPosition.Position.y + o.at.1));
+                                        pointer_moved = true;
+                                    }
+                                    let _ = o.duplication.ReleaseFrame();
+                                }
+                                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
+                                Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => return Err("a screen changed (resolution, lock screen or an administrator prompt)".into()),
+                                Err(e) => return Err(format!("screen capture stopped: {e}")),
+                            }
+                        }
                         // The pointer over the picture: the clean image again, then the pointer where it is.
                         if let (true, true, Some(p), Some((_, pass))) = (pointer_moved, have_image, &self.pointer, &self.pass) {
-                            if info.LastPresentTime == 0 {
+                            if info.LastPresentTime == 0 || !self.others.is_empty() {
                                 pass.draw(&self.context);
+                                for o in &self.others {
+                                    o.pass.draw(&self.context);
+                                }
                             }
                             if let Some((x, y)) = self.pointer_at {
                                 p.draw(&self.context, x, y);
@@ -587,6 +661,14 @@ impl Pipeline {
             self.encoder.encode(surface, timestamp, 10_000_000 / self.fps as i64, keyframe)
         }
     }
+}
+
+/// For the software path (soft.rs): the same monitor choice and pointer shapes.
+pub(super) unsafe fn find_output_pub(point: Option<(i32, i32)>) -> Result<(IDXGIAdapter1, IDXGIOutput, DXGI_OUTPUT_DESC)> {
+    find_output(point)
+}
+pub(super) unsafe fn pointer_shape_pub(duplication: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO, hub: &Hub) -> Option<(Vec<u8>, u32, u32)> {
+    pointer_shape(duplication, info, hub)
 }
 
 /// Hands the pointer's new shape to the hub, in points as a device draws it.
