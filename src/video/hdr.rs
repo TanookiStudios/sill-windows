@@ -4,6 +4,10 @@
 //! capture hands that over squeezed into 8 bits as if 1.0 were white, which comes out far too
 //! bright. So an HDR screen is captured as 16-bit floats instead, and one GPU pass divides by
 //! Windows' own SDR white and writes sRGB, the picture the rest of the pipeline already takes.
+//!
+//! The same pass turns a sideways (portrait) screen upright: Desktop Duplication delivers such a
+//! screen as the panel scans it out. Turning it here, rather than asking the video processor to,
+//! works on every graphics chip (some processors can't rotate, and gave a black picture).
 
 use windows::core::{s, Interface, PCSTR};
 use windows::Win32::Devices::Display::*;
@@ -58,15 +62,26 @@ pub fn white_scale(device_name: &[u16; 32]) -> f32 {
 
 const SHADER: &str = r#"
 Texture2D<float4> screen : register(t0);
-cbuffer Look : register(b0) { float scale; float3 unused; };
+cbuffer Look : register(b0) { float scale; uint hdr; uint turn; uint unused; };
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 uv = float2((id << 1) & 2, id & 2);
     return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
 }
 float4 ps(float4 at : SV_Position) : SV_Target {
+    // Where this upright pixel is in the panel's image (DXGI_MODE_ROTATION 1, 2, 3: 90, 180, 270),
+    // as Microsoft's Desktop Duplication sample turns it.
+    uint w, h;
+    screen.GetDimensions(w, h);
+    uint2 p = uint2(at.xy);
+    uint2 s = p;
+    if (turn == 1) s = uint2(p.y, h - 1 - p.x);
+    else if (turn == 2) s = uint2(w - 1 - p.x, h - 1 - p.y);
+    else if (turn == 3) s = uint2(w - 1 - p.y, p.x);
+    float4 raw = screen.Load(int3(s, 0));
+    if (hdr == 0) return float4(raw.rgb, 1);
     // The desktop's white becomes 1.0; brighter highlights clip at white, as Windows' own SDR
     // screenshots of an HDR screen do (easing them would dim every white window).
-    float3 c = saturate(screen.Load(int3(at.xy, 0)).rgb * scale);
+    float3 c = saturate(raw.rgb * scale);
     float3 low = c * 12.92;
     float3 high = 1.055 * pow(c, 1.0 / 2.4) - 0.055;
     return float4(c <= 0.0031308 ? low : high, 1);
@@ -87,7 +102,7 @@ unsafe fn bytes(b: &ID3DBlob) -> &[u8] {
     std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize())
 }
 
-/// The pass from a 16-bit float screen image to the 8-bit sRGB one, both the screen's size.
+/// The pass from the captured image (16-bit float for HDR, else 8-bit) to the upright 8-bit sRGB one.
 pub struct ToneMap {
     shaders: Shaders,
     look: ID3D11Buffer,
@@ -115,9 +130,10 @@ impl Shaders {
 }
 
 impl ToneMap {
-    pub unsafe fn new(device: &ID3D11Device, shaders: Shaders, from: &ID3D11Texture2D, to: &ID3D11Texture2D, scale: f32) -> Result<ToneMap> {
+    /// `hdr`: `from` is scRGB, multiplied by `scale`; `turn`: the screen's DXGI_MODE_ROTATION, 0 to 3.
+    pub unsafe fn new(device: &ID3D11Device, shaders: Shaders, from: &ID3D11Texture2D, to: &ID3D11Texture2D, scale: f32, hdr: bool, turn: u32) -> Result<ToneMap> {
         let e = |what: &'static str| move |e: windows::core::Error| format!("{what}: {e}");
-        let values = [scale, 0.0, 0.0, 0.0];
+        let values = [scale.to_bits(), hdr as u32, turn.min(3), 0];
         let desc = D3D11_BUFFER_DESC { ByteWidth: 16, Usage: D3D11_USAGE_IMMUTABLE, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
         let data = D3D11_SUBRESOURCE_DATA { pSysMem: values.as_ptr() as *const _, ..Default::default() };
         let mut look = None;
@@ -188,7 +204,7 @@ mod tests {
             device.CreateTexture2D(&desc(DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET.0 as u32, D3D11_USAGE_DEFAULT, 0), None, Some(&mut to)).unwrap();
             device.CreateTexture2D(&desc(DXGI_FORMAT_B8G8R8A8_UNORM, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ.0 as u32), None, Some(&mut read)).unwrap();
             let (from, to, read) = (from.unwrap(), to.unwrap(), read.unwrap());
-            ToneMap::new(&device, Shaders::new(&device).unwrap(), &from, &to, 1.0 / white).unwrap().draw(&context);
+            ToneMap::new(&device, Shaders::new(&device).unwrap(), &from, &to, 1.0 / white, true, 0).unwrap().draw(&context);
             context.CopyResource(&read, &to);
             let mut map = D3D11_MAPPED_SUBRESOURCE::default();
             context.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
@@ -200,6 +216,48 @@ mod tests {
             assert!((186..=190).contains(&got[2]), "half of white is sRGB 188: {}", got[2]);
             assert_eq!(got[3], 255, "a highlight clips at white");
             assert!((229..=233).contains(&got[4]), "80% of white is sRGB 231: {}", got[4]);
+        }
+    }
+
+    /// A sideways screen turned upright: a 3×2 image with a different gray in each pixel comes out
+    /// 2×3 (or 3×2 for 180°) with each pixel where Microsoft's sample puts it.
+    #[test]
+    fn turns_sideways_screens_upright() {
+        unsafe {
+            let (mut device, mut context) = (None, None);
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_FLAG(0), Some(&[D3D_FEATURE_LEVEL_11_0]), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context)).unwrap();
+            let (device, context) = (device.unwrap(), context.unwrap());
+            let (w, h) = (3u32, 2u32);
+            // Pixel (x, y) of the panel's image holds 10 + 10x + 50y in every channel.
+            let src: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| { let v = (10 + 10 * x + 50 * y) as u8; [v, v, v, 255] })).collect();
+            let tex = |w: u32, h: u32, bind: u32, usage, cpu: u32, data: Option<&[u8]>| {
+                let desc = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: usage, BindFlags: bind, CPUAccessFlags: cpu, MiscFlags: 0 };
+                let init = data.map(|d| D3D11_SUBRESOURCE_DATA { pSysMem: d.as_ptr() as *const _, SysMemPitch: w * 4, SysMemSlicePitch: 0 });
+                let mut t = None;
+                device.CreateTexture2D(&desc, init.as_ref().map(|i| i as *const _), Some(&mut t)).unwrap();
+                t.unwrap()
+            };
+            let from = tex(w, h, D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, 0, Some(&src));
+            let at = |x: u32, y: u32| (10 + 10 * x + 50 * y) as u8;
+            for turn in 1..=3u32 {
+                let (ow, oh) = if turn == 2 { (w, h) } else { (h, w) };
+                let to = tex(ow, oh, D3D11_BIND_RENDER_TARGET.0 as u32, D3D11_USAGE_DEFAULT, 0, None);
+                let read = tex(ow, oh, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ.0 as u32, None);
+                ToneMap::new(&device, Shaders::new(&device).unwrap(), &from, &to, 1.0, false, turn).unwrap().draw(&context);
+                context.CopyResource(&read, &to);
+                let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+                context.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
+                let px = |x: u32, y: u32| *(map.pData as *const u8).add((y * map.RowPitch + x * 4) as usize);
+                let got: Vec<u8> = (0..oh).flat_map(|y| (0..ow).map(move |x| (x, y))).map(|(x, y)| px(x, y)).collect();
+                context.Unmap(&read, 0);
+                let want: Vec<u8> = (0..oh).flat_map(|y| (0..ow).map(move |x| (x, y))).map(|(x, y)| match turn {
+                    1 => at(y, h - 1 - x),
+                    2 => at(w - 1 - x, h - 1 - y),
+                    _ => at(w - 1 - y, x),
+                }).collect();
+                println!("turn {turn}: {got:?}");
+                assert_eq!(got, want, "turn {turn}");
+            }
         }
     }
 }

@@ -513,4 +513,36 @@ async fn catalog_and_clipboard_on_windows() {
     let list: serde_json::Value = serde_json::from_slice(seen[&kind::WINDOW_LIST].last().unwrap()).unwrap();
     assert!(list["active"].get("desktop").is_some(), "back to the Desktop: {}", list["active"]);
     let _ = window.kill();
+
+    // A window behind another one comes to the front when a device picks it, though Sill isn't the
+    // program in front (Windows' foreground rules): otherwise the stream shows the one on top.
+    let plain = |title: &str, sub: &str| {
+        let d = dir.join(sub);
+        std::fs::create_dir_all(&d).unwrap();
+        let child = Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&probe).arg("-Dir").arg(&d).args(["-Title", title, "-Plain"])
+            .spawn().unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while !d.join("where.json").exists() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        child
+    };
+    let mut rear = plain("Sill rear probe", "rear");
+    let mut front = plain("Sill front probe", "front");
+    seen.remove(&kind::WINDOW_LIST);
+    gather(&mut s, 2.5, &mut seen).await;
+    let list: serde_json::Value = serde_json::from_slice(seen[&kind::WINDOW_LIST].last().unwrap()).unwrap();
+    let find = |t: &str| list["windows"].as_array().unwrap().iter().find(|w| w["title"] == t).unwrap_or_else(|| panic!("{t} listed")).clone();
+    let (rear_id, front_id) = (find("Sill rear probe")["id"].as_u64().unwrap() as u32, find("Sill front probe")["id"].as_u64().unwrap() as u32);
+    let in_front = || unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as usize as u32;
+    println!("in front before the pick: {} (rear {rear_id}, front {front_id})", in_front());
+    let pick = serde_json::to_vec(&serde_json::json!({"window": {"_0": rear_id}})).unwrap();
+    s.write_all(&p::message(kind::SELECT_SOURCE, p::now(), false, &pick)).await.unwrap();
+    s.flush().await.unwrap();
+    gather(&mut s, 1.2, &mut seen).await;
+    let now_front = in_front();
+    let _ = (rear.kill(), front.kill());
+    assert_eq!(now_front, rear_id, "the picked window came to the front (the other one is {front_id})");
 }

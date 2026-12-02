@@ -359,10 +359,27 @@ pub fn focus(id: u32) {
         if IsIconic(h).as_bool() {
             let _ = ShowWindowAsync(h, SW_RESTORE);
         }
-        // Windows refuses foreground changes from background programs; the second call is the
-        // switch Alt+Tab itself uses.
-        if !SetForegroundWindow(h).as_bool() {
-            SwitchToThisWindow(h, true);
+        // Windows refuses foreground changes from a program that isn't in front, and then only
+        // flashes the window's taskbar button: the stream showed whatever was on top of it. Joining
+        // the front window's input for a moment lifts that limit, as Windows allows.
+        let front = GetForegroundWindow();
+        if front != h {
+            let theirs = GetWindowThreadProcessId(front, None);
+            let ours = windows::Win32::System::Threading::GetCurrentThreadId();
+            let joined = theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, true).as_bool();
+            let _ = BringWindowToTop(h);
+            let _ = SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            let up = SetForegroundWindow(h).as_bool();
+            if joined {
+                let _ = AttachThreadInput(ours, theirs, false);
+            }
+            if !up || GetForegroundWindow() != h {
+                SwitchToThisWindow(h, true); // the switch Alt+Tab itself uses
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150)); // the switch finishes in its own time
+            if GetForegroundWindow() != h {
+                crate::warn!("Windows wouldn't bring “{}” to the front, so other windows may cover it in the picture.", text(h));
+            }
         }
     }
 }

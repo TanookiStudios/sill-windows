@@ -1,10 +1,12 @@
 # A small window for tests/end_to_end.rs's input test: a text box and a panel. It reports where they
 # are, then writes what really reached them, so the test checks Windows' own view of the input.
-param([string]$Dir)
+param([string]$Dir, [string]$Title = 'Sill input probe', [switch]$Plain)
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $f = New-Object System.Windows.Forms.Form
-$f.Text = 'Sill input probe'; $f.StartPosition = 'Manual'; $f.Location = '60,60'; $f.Size = '520,420'; $f.TopMost = $true
+$f.Text = $Title; $f.StartPosition = 'Manual'; $f.Location = '60,60'; $f.Size = '520,420'; $f.TopMost = -not $Plain
+# -Plain: an ordinary window, for the test that picks one from behind another.
+if ($Plain) { $f.Location = '300,240' }
 $t = New-Object System.Windows.Forms.TextBox
 $t.Location = '20,20'; $t.Size = '460,30'; $t.Font = New-Object System.Drawing.Font('Segoe UI', 14)
 $p = New-Object System.Windows.Forms.Panel

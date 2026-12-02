@@ -116,8 +116,9 @@ struct Pipeline {
     duplication: IDXGIOutputDuplication,
     /// The latest desktop image (BGRA, desktop size).
     desktop: ID3D11Texture2D,
-    /// An HDR screen: its 16-bit float image, and the pass that makes `desktop` of it.
-    hdr: Option<(ID3D11Texture2D, super::hdr::ToneMap)>,
+    /// An HDR or sideways screen: the captured image, and the pass that makes `desktop` of it
+    /// (upright, 8-bit sRGB). None: the capture is copied straight into `desktop`.
+    pass: Option<(ID3D11Texture2D, super::hdr::ToneMap)>,
     video_context: ID3D11VideoContext,
     processor: ID3D11VideoProcessor,
     input_view: ID3D11VideoProcessorInputView,
@@ -188,6 +189,7 @@ impl Pipeline {
                 output.cast::<IDXGIOutput5>().ok().and_then(|o| o.DuplicateOutput1(&device, 0, &[DXGI_FORMAT_R16G16B16A16_FLOAT]).ok())
             });
             let hdr_shaders = hdr_shaders.filter(|_| float_capture.is_some());
+            let hdr = hdr_shaders.is_some();
             let duplication = match float_capture {
                 Some(d) => d,
                 None => output1.DuplicateOutput(&device).map_err(err(
@@ -196,23 +198,19 @@ impl Pipeline {
             };
             let dd = duplication.GetDesc();
             let (dw, dh) = (dd.ModeDesc.Width, dd.ModeDesc.Height);
-            // A display turned to portrait delivers its image as the panel scans it out: turn it back.
-            let turn = match dd.Rotation {
-                DXGI_MODE_ROTATION_ROTATE90 => Some(D3D11_VIDEO_PROCESSOR_ROTATION_270),
-                DXGI_MODE_ROTATION_ROTATE180 => Some(D3D11_VIDEO_PROCESSOR_ROTATION_180),
-                DXGI_MODE_ROTATION_ROTATE270 => Some(D3D11_VIDEO_PROCESSOR_ROTATION_90),
-                _ => None,
+            // A screen turned to portrait delivers its image as the panel scans it out; the pass turns
+            // it upright (DXGI_MODE_ROTATION: 1 = 90°, 2 = 180°, 3 = 270°).
+            let turn: u32 = match dd.Rotation {
+                DXGI_MODE_ROTATION_ROTATE90 => 1,
+                DXGI_MODE_ROTATION_ROTATE180 => 2,
+                DXGI_MODE_ROTATION_ROTATE270 => 3,
+                _ => 0,
             };
-            // A turned display streams whole, so the list has to stop saying it's the window.
-            if turn.is_some() && matches!(source, crate::protocol::StreamSource::Window { .. }) {
-                hub.set_source(crate::protocol::StreamSource::Desktop {});
-                hub.restart_picture.store(false, Ordering::SeqCst);
-                hub.stream_changed.store(true, Ordering::SeqCst);
-            }
-            let (mut uw, mut uh) = if matches!(dd.Rotation, DXGI_MODE_ROTATION_ROTATE90 | DXGI_MODE_ROTATION_ROTATE270) { (dh, dw) } else { (dw, dh) };
-            // A window streams as its part of the screen (not on a turned display, or one mostly off this monitor).
+            let (full_w, full_h) = if turn == 1 || turn == 3 { (dh, dw) } else { (dw, dh) };
+            let (mut uw, mut uh) = (full_w, full_h);
+            // A window streams as its part of the screen (unless it's mostly off this monitor).
             let mut window = None;
-            if let (crate::protocol::StreamSource::Window { id }, None) = (source, turn) {
+            if let crate::protocol::StreamSource::Window { id } = source {
                 if let Some(c) = wanted_bounds.map(|b| clip(b, r)).filter(|c| c.right - c.left >= 64 && c.bottom - c.top >= 64) {
                     uw = (c.right - c.left) as u32;
                     uh = (c.bottom - c.top) as u32;
@@ -230,13 +228,24 @@ impl Pipeline {
             let width = (((uw as f64 * scale) as u32) & !1).max(256);
             let height = (((uh as f64 * scale) as u32) & !1).max(256);
 
-            let desktop = texture(&device, dw, dh, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET)?;
-            let hdr = match hdr_shaders {
+            let desktop = texture(&device, full_w, full_h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET)?;
+            let shaders = match hdr_shaders {
+                Some(s) => Some(s),
+                None if turn != 0 => Some(super::hdr::Shaders::new(&device).map_err(|e| format!("this screen is turned sideways, and {e}"))?),
+                None => None,
+            };
+            let pass = match shaders {
                 Some(shaders) => {
-                    let frame = texture(&device, dw, dh, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE)?;
-                    let scale = super::hdr::white_scale(&desc.DeviceName);
-                    let pass = super::hdr::ToneMap::new(&device, shaders, &frame, &desktop, scale)?;
-                    crate::say!("This screen is in HDR: its picture is converted for the device, with Windows' SDR white at {} nits.", (80.0 / scale).round());
+                    let format = if hdr { DXGI_FORMAT_R16G16B16A16_FLOAT } else { DXGI_FORMAT_B8G8R8A8_UNORM };
+                    let frame = texture(&device, dw, dh, format, D3D11_BIND_SHADER_RESOURCE)?;
+                    let scale = if hdr { super::hdr::white_scale(&desc.DeviceName) } else { 1.0 };
+                    let pass = super::hdr::ToneMap::new(&device, shaders, &frame, &desktop, scale, hdr, turn)?;
+                    if hdr {
+                        crate::say!("This screen is in HDR: its picture is converted for the device, with Windows' SDR white at {} nits.", (80.0 / scale).round());
+                    }
+                    if turn != 0 {
+                        crate::say!("This screen is turned sideways: its picture is turned upright for the device.");
+                    }
                     Some((frame, pass))
                 }
                 None => None,
@@ -246,8 +255,8 @@ impl Pipeline {
             let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
                 InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
                 InputFrameRate: DXGI_RATIONAL { Numerator: fps, Denominator: 1 },
-                InputWidth: dw,
-                InputHeight: dh,
+                InputWidth: full_w,
+                InputHeight: full_h,
                 OutputFrameRate: DXGI_RATIONAL { Numerator: fps, Denominator: 1 },
                 OutputWidth: width,
                 OutputHeight: height,
@@ -270,9 +279,6 @@ impl Pipeline {
             video_context.VideoProcessorSetStreamColorSpace(&processor, 0, &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 });
             video_context.VideoProcessorSetOutputColorSpace(&processor, &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: (1 << 2) | (1 << 4) });
             video_context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
-            if let Some(turn) = turn {
-                video_context.VideoProcessorSetStreamRotation(&processor, 0, true, turn);
-            }
             let mut input_view = None;
             video_device
                 .CreateVideoProcessorInputView(
@@ -317,7 +323,7 @@ impl Pipeline {
             hub.stream_changed.store(true, Ordering::SeqCst);
             crate::say!("Streaming {}: {uw}×{uh} as {width}×{height} at up to {fps} fps, HEVC on {}.", if window.is_some() { "a window" } else { "the screen" }, encoder.name);
             Ok(Pipeline {
-                _device: device, context, duplication, desktop, hdr, video_context, processor,
+                _device: device, context, duplication, desktop, pass, video_context, processor,
                 input_view: input_view.ok_or("video processor input")?, surfaces, next_surface: 0, encoder,
                 fps,
                 encoded: (uw as i32, uh as i32),
@@ -387,7 +393,7 @@ impl Pipeline {
                         if info.LastPresentTime != 0 {
                             if let Some(r) = resource {
                                 let t: ID3D11Texture2D = r.cast().map_err(err("desktop image"))?;
-                                match &self.hdr {
+                                match &self.pass {
                                     Some((frame, pass)) => {
                                         self.context.CopyResource(frame, &t);
                                         pass.draw(&self.context);
