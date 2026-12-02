@@ -325,6 +325,7 @@ pub struct HostSettingsChange {
     pub bitrate: Option<i64>,
     pub capture_scale: Option<f64>,
     pub send_audio: Option<bool>,
+    pub prioritize_speed: Option<bool>,
 }
 
 /// An installed app, for the drawer's "All apps" (kind 5 is a list of these).

@@ -100,6 +100,9 @@ pub mod platform {
 }
 
 /// Keeps the window list and icons fresh while anyone is connected.
+/// Every monitor at once (a source like a window).
+pub const ALL_DISPLAYS: u32 = 0xFFFF_FFFF;
+
 pub fn start(host: Arc<Host>) {
     start_thumbnails(host.clone());
     std::thread::Builder::new()

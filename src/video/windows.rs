@@ -116,9 +116,15 @@ struct Pipeline {
     duplication: IDXGIOutputDuplication,
     /// The latest desktop image (BGRA, desktop size).
     desktop: ID3D11Texture2D,
+    /// All displays: the other monitors, each drawn into `desktop` at its place.
+    others: Vec<Other>,
     /// An HDR or sideways screen: the captured image, and the pass that makes `desktop` of it
     /// (upright, 8-bit sRGB). None: the capture is copied straight into `desktop`.
     pass: Option<(ID3D11Texture2D, super::hdr::ToneMap)>,
+    /// The PC's pointer drawn into the picture, when Sill's settings say so, and where it is.
+    pointer: Option<super::hdr::Pointer>,
+    pointer_at: Option<(i32, i32)>,
+    drawing_pointer: bool,
     video_context: ID3D11VideoContext,
     processor: ID3D11VideoProcessor,
     input_view: ID3D11VideoProcessorInputView,
@@ -127,12 +133,68 @@ struct Pipeline {
     next_surface: usize,
     encoder: Encoder,
     fps: u32,
+    /// The chosen bitrate, before the network's scale (Adapt).
+    bitrate: u32,
     /// The streamed window and where it was, when one streams.
     window: Option<(u32, RECT)>,
     /// The size the encoder was set up for, in screen pixels.
     encoded: (i32, i32),
     /// The captured monitor on the desktop.
     monitor: RECT,
+}
+
+/// One more monitor in the all-displays picture.
+#[allow(dead_code)] // shortcut: not wired into Pipeline::new yet; finish before listing All displays
+struct Other {
+    duplication: IDXGIOutputDuplication,
+    frame: ID3D11Texture2D,
+    pass: super::hdr::ToneMap,
+    /// Where it is in the picture.
+    at: (i32, i32),
+}
+
+#[allow(dead_code)]
+fn union(a: RECT, b: RECT) -> RECT {
+    RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
+}
+
+/// This adapter's monitors on the desktop.
+#[allow(dead_code)]
+unsafe fn outputs_of(adapter: &IDXGIAdapter1) -> Vec<(IDXGIOutput, DXGI_OUTPUT_DESC)> {
+    let mut v = Vec::new();
+    let mut o = 0;
+    while let Ok(output) = adapter.EnumOutputs(o) {
+        if let Ok(d) = output.GetDesc() {
+            if d.AttachedToDesktop.as_bool() {
+                v.push((output, d));
+            }
+        }
+        o += 1;
+    }
+    v
+}
+
+/// One more monitor captured for the all-displays picture: in 16-bit float when it's in HDR,
+/// turned upright when it's sideways, drawn at `at`.
+#[allow(dead_code)]
+unsafe fn other(device: &ID3D11Device, output: &IDXGIOutput, desc: &DXGI_OUTPUT_DESC, shaders: &super::hdr::Shaders, desktop: &ID3D11Texture2D, at: (i32, i32)) -> Result<Other> {
+    let hdr = super::hdr::is_hdr(output);
+    let duplication = match hdr.then(|| output.cast::<IDXGIOutput5>().ok().and_then(|o| o.DuplicateOutput1(device, 0, &[DXGI_FORMAT_R16G16B16A16_FLOAT]).ok())).flatten() {
+        Some(d) => d,
+        None => output.cast::<IDXGIOutput1>().map_err(err("this Windows can't capture the screen"))?.DuplicateOutput(device).map_err(err("couldn't capture a monitor"))?,
+    };
+    let float = hdr && duplication.GetDesc().ModeDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+    let dd = duplication.GetDesc();
+    let turn = match dd.Rotation {
+        DXGI_MODE_ROTATION_ROTATE90 => 1,
+        DXGI_MODE_ROTATION_ROTATE180 => 2,
+        DXGI_MODE_ROTATION_ROTATE270 => 3,
+        _ => 0,
+    };
+    let frame = texture(device, dd.ModeDesc.Width, dd.ModeDesc.Height, if float { DXGI_FORMAT_R16G16B16A16_FLOAT } else { DXGI_FORMAT_B8G8R8A8_UNORM }, D3D11_BIND_SHADER_RESOURCE)?;
+    let scale = if float { super::hdr::white_scale(&desc.DeviceName) } else { 1.0 };
+    let pass = super::hdr::ToneMap::new(device, shaders.clone(), &frame, desktop, scale, float, turn, at)?;
+    Ok(Other { duplication, frame, pass, at })
 }
 
 /// The part of `w` on the monitor.
@@ -229,10 +291,17 @@ impl Pipeline {
             let height = (((uh as f64 * scale) as u32) & !1).max(256);
 
             let desktop = texture(&device, full_w, full_h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET)?;
+            let drawing_pointer = crate::prefs::get().show_pointer;
             let shaders = match hdr_shaders {
                 Some(s) => Some(s),
                 None if turn != 0 => Some(super::hdr::Shaders::new(&device).map_err(|e| format!("this screen is turned sideways, and {e}"))?),
+                // The pointer is drawn over a clean copy each time it moves, so it needs the pass too.
+                None if drawing_pointer => super::hdr::Shaders::new(&device).map_err(|e| crate::warn!("The pointer can't be drawn into the picture: {e}.")).ok(),
                 None => None,
+            };
+            let pointer = match (&shaders, drawing_pointer) {
+                (Some(s), true) => super::hdr::Pointer::new(&device, s.clone(), &desktop).map_err(|e| crate::warn!("The pointer can't be drawn into the picture: {e}.")).ok(),
+                _ => None,
             };
             let pass = match shaders {
                 Some(shaders) => {
@@ -312,7 +381,8 @@ impl Pipeline {
             }
 
             let bitrate = (wish.bitrate as u64 * fps as u64 / 60) as u32;
-            let encoder = Encoder::new(&device, &adapter, width, height, fps, bitrate)?;
+            let scale = hub.adapt.lock().unwrap().scale;
+            let encoder = Encoder::new(&device, &adapter, width, height, fps, (bitrate as f64 * scale) as u32, wish.prioritize_speed)?;
             *hub.stream.lock().unwrap() = Some(crate::protocol::RunningStream {
                 width: width as i64,
                 height: height as i64,
@@ -323,9 +393,10 @@ impl Pipeline {
             hub.stream_changed.store(true, Ordering::SeqCst);
             crate::say!("Streaming {}: {uw}×{uh} as {width}×{height} at up to {fps} fps, HEVC on {}.", if window.is_some() { "a window" } else { "the screen" }, encoder.name);
             Ok(Pipeline {
-                _device: device, context, duplication, desktop, pass, video_context, processor,
+                _device: device, context, duplication, desktop, others: Vec::new(), pass, pointer, pointer_at: None, drawing_pointer, video_context, processor,
                 input_view: input_view.ok_or("video processor input")?, surfaces, next_surface: 0, encoder,
                 fps,
+                bitrate,
                 encoded: (uw as i32, uh as i32),
                 window,
                 monitor: r,
@@ -344,6 +415,9 @@ impl Pipeline {
         // A keyframe asked of the encoder, and how many had come out by then.
         let mut key_asked: Option<(Instant, u64)> = None;
         let mut resized: Option<Instant> = None;
+        // Once a second: the quality against the network (Adapt), from how many frames went out.
+        let mut second = Instant::now();
+        let mut frames_then = hub.frames.load(Ordering::SeqCst);
         // A screen where nothing changes never sends a first image: ask what streams to draw again.
         let started = Instant::now();
         let mut nudged: Option<Instant> = None;
@@ -385,8 +459,17 @@ impl Pipeline {
                 let mut resource: Option<IDXGIResource> = None;
                 match self.duplication.AcquireNextFrame(4, &mut info, &mut resource) {
                     Ok(()) => {
+                        let mut pointer_moved = false;
                         if info.PointerShapeBufferSize > 0 {
-                            pointer_shape(&self.duplication, &info, hub);
+                            if let (Some((rgba, w, h)), Some(p)) = (pointer_shape(&self.duplication, &info, hub), self.pointer.as_mut()) {
+                                p.set_image(&self._device, &rgba, w, h);
+                                pointer_moved = true;
+                            }
+                        }
+                        if info.LastMouseUpdateTime != 0 {
+                            let p = info.PointerPosition;
+                            self.pointer_at = p.Visible.as_bool().then_some((p.Position.x, p.Position.y));
+                            pointer_moved = true;
                         }
                         // A frame with no present time carries only the pointer: its image can be
                         // blank, and taking it as the first one left a quiet screen black for good.
@@ -402,13 +485,39 @@ impl Pipeline {
                                 }
                                 have_image = true;
                                 dirty = true;
+                                pointer_moved = true;
                             }
+                        }
+                        // The pointer over the picture: the clean image again, then the pointer where it is.
+                        if let (true, true, Some(p), Some((_, pass))) = (pointer_moved, have_image, &self.pointer, &self.pass) {
+                            if info.LastPresentTime == 0 {
+                                pass.draw(&self.context);
+                            }
+                            if let Some((x, y)) = self.pointer_at {
+                                p.draw(&self.context, x, y);
+                            }
+                            dirty = true;
                         }
                         let _ = self.duplication.ReleaseFrame();
                     }
                     Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
                     Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => return Err("the screen changed (resolution, lock screen or an administrator prompt)".into()),
                     Err(e) => return Err(format!("screen capture stopped: {e}")),
+                }
+            }
+            if second.elapsed() >= Duration::from_secs(1) {
+                second = Instant::now();
+                if crate::prefs::get().show_pointer != self.drawing_pointer {
+                    return Ok(()); // the pointer setting changed: a new pipeline draws it, or doesn't
+                }
+                let frames = hub.frames.load(Ordering::SeqCst);
+                let sent = (frames - frames_then) as i64;
+                frames_then = frames;
+                if let Some(scale) = hub.adapt.lock().unwrap().tick(sent) {
+                    let rate = (self.bitrate as f64 * scale) as u32;
+                    if unsafe { self.encoder.set_bitrate(rate) } {
+                        crate::say!("Picture quality {} to {}% for the network.", if scale < 1.0 { "set" } else { "back" }, (scale * 100.0).round());
+                    }
                 }
             }
             // 2. What the encoder said meanwhile.
@@ -481,25 +590,27 @@ impl Pipeline {
 }
 
 /// Hands the pointer's new shape to the hub, in points as a device draws it.
-unsafe fn pointer_shape(duplication: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO, hub: &Hub) {
+/// The pointer's new shape: sent to the devices, and handed back (RGBA, width, height) to draw.
+unsafe fn pointer_shape(duplication: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO, hub: &Hub) -> Option<(Vec<u8>, u32, u32)> {
     use crate::cursor::{blob, png, to_rgba, Shape};
     let mut buffer = vec![0u8; info.PointerShapeBufferSize as usize];
     let mut needed = 0u32;
     let mut shape = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
     if duplication.GetFramePointerShape(buffer.len() as u32, buffer.as_mut_ptr() as *mut _, &mut needed, &mut shape).is_err() {
-        return;
+        return None;
     }
     let kind = match DXGI_OUTDUPL_POINTER_SHAPE_TYPE(shape.Type as i32) {
         DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME => Shape::Monochrome,
         DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR => Shape::Color,
         _ => Shape::MaskedColor,
     };
-    let Some((rgba, height)) = to_rgba(kind, shape.Width as usize, shape.Height as usize, shape.Pitch as usize, &buffer) else { return };
-    let Some(image) = png(shape.Width, height as u32, &rgba) else { return };
+    let (rgba, height) = to_rgba(kind, shape.Width as usize, shape.Height as usize, shape.Pitch as usize, &buffer)?;
+    let image = png(shape.Width, height as u32, &rgba)?;
     let points = 96.0 / windows::Win32::UI::HiDpi::GetDpiForSystem().max(96) as f32;
     hub.set_cursor(blob(
         shape.HotSpot.x as f32 * points, shape.HotSpot.y as f32 * points, shape.Width as f32 * points, height as f32 * points, &image,
     ));
+    Some((rgba, shape.Width, height as u32))
 }
 
 unsafe fn texture(device: &ID3D11Device, w: u32, h: u32, format: DXGI_FORMAT, bind: D3D11_BIND_FLAG) -> Result<ID3D11Texture2D> {
@@ -602,7 +713,7 @@ const NEED_INPUT: u32 = 601; // METransformNeedInput
 const HAVE_OUTPUT: u32 = 602; // METransformHaveOutput
 
 impl Encoder {
-    unsafe fn new(device: &ID3D11Device, adapter: &IDXGIAdapter1, width: u32, height: u32, fps: u32, bitrate: u32) -> Result<Encoder> {
+    unsafe fn new(device: &ID3D11Device, adapter: &IDXGIAdapter1, width: u32, height: u32, fps: u32, bitrate: u32, speed: bool) -> Result<Encoder> {
         let mut token = 0u32;
         let mut manager = None;
         MFCreateDXGIDeviceManager(&mut token, &mut manager).map_err(err("Media Foundation device manager"))?;
@@ -618,7 +729,7 @@ impl Encoder {
         let mut problems = Vec::new();
         for activate in &activates {
             let name = friendly_name(activate);
-            match Self::configure(activate, &manager, width, height, fps, bitrate) {
+            match Self::configure(activate, &manager, width, height, fps, bitrate, speed) {
                 Ok((transform, events, codec, provides_samples, output_size)) => {
                     return Ok(Encoder {
                         transform, events, codec, wants_input: 0, provides_samples, output_size,
@@ -636,7 +747,7 @@ impl Encoder {
 
     #[allow(clippy::type_complexity)]
     unsafe fn configure(
-        activate: &IMFActivate, manager: &IMFDXGIDeviceManager, width: u32, height: u32, fps: u32, bitrate: u32,
+        activate: &IMFActivate, manager: &IMFDXGIDeviceManager, width: u32, height: u32, fps: u32, bitrate: u32, speed: bool,
     ) -> Result<(IMFTransform, IMFMediaEventGenerator, Option<ICodecAPI>, bool, u32)> {
         let transform: IMFTransform = activate.ActivateObject().map_err(err("activate"))?;
         let attributes = transform.GetAttributes().map_err(err("attributes"))?;
@@ -645,21 +756,27 @@ impl Encoder {
             return Err("not an asynchronous (hardware) encoder".into());
         }
         attributes.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).map_err(err("unlock"))?;
-        let _ = attributes.SetUINT32(&MF_LOW_LATENCY, 1);
+        let _ = attributes.SetUINT32(&MF_LOW_LATENCY, speed as u32);
         transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize).map_err(err("Direct3D"))?;
 
-        // Real time: no B-frames, low latency, a steady rate, a keyframe only when asked (or every 4
-        // s). Set before the media types, which some encoders read them at. One that refuses a
-        // setting still works, at its own default, which the log says.
+        // Real time: no B-frames, a keyframe only when asked (or every 4 s). Prioritize Speed (the
+        // iPad's switch, for games): low latency, a steady rate and a buffer of about one frame, the
+        // encoder at its fastest. Off: the encoder takes the time it needs for the best picture, at a
+        // rate that may rise for a moment on detail. Set before the media types, which some encoders
+        // read them at. One that refuses a setting still works, at its own default, which the log says.
         let codec = transform.cast::<ICodecAPI>().ok();
         let apply = || -> Vec<&'static str> {
             let Some(c) = &codec else { return vec![] };
+            let (mode, quality) = if speed { (eAVEncCommonRateControlMode_CBR.0 as u32, 0u32) } else { (eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32, 100u32) };
             [
-                ("constant bitrate", c.SetValue(&CODECAPI_AVEncCommonRateControlMode, &VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32))),
+                ("rate control", c.SetValue(&CODECAPI_AVEncCommonRateControlMode, &VARIANT::from(mode))),
                 ("bitrate", c.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bitrate))),
+                ("peak bitrate", if speed { Ok(()) } else { c.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &VARIANT::from(bitrate / 2 * 3)) }),
+                ("buffer", if speed { c.SetValue(&CODECAPI_AVEncCommonBufferSize, &VARIANT::from(bitrate / fps.max(1) * 2)) } else { Ok(()) }),
                 ("no B-frames", c.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32))),
                 ("keyframe interval", c.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(fps * 4))),
-                ("low latency", c.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true))),
+                ("low latency", c.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(speed))),
+                ("quality vs speed", c.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &VARIANT::from(quality))),
             ]
             .into_iter()
             .filter_map(|(what, r)| r.is_err().then_some(what))
@@ -718,6 +835,11 @@ impl Encoder {
     }
 
     /// Handles every event the encoder has queued, without waiting.
+    /// A new rate while running (the network got slower or faster). False: the encoder refused.
+    unsafe fn set_bitrate(&self, bitrate: u32) -> bool {
+        self.codec.as_ref().is_some_and(|c| c.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bitrate)).is_ok())
+    }
+
     unsafe fn pump(&mut self, hub: &Hub) -> Result<()> {
         let events = self.events.clone();
         loop {

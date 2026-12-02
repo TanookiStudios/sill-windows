@@ -13,6 +13,16 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Monitors other than the main one are listed like windows, from this ID up.
 const DISPLAY_BASE: u32 = 0xFFFF_0000;
+/// Every monitor at once, side by side as Windows arranges them.
+pub const ALL_DISPLAYS: u32 = 0xFFFF_FFFF;
+
+/// The whole virtual desktop: every monitor's rectangle together.
+fn everything() -> RECT {
+    unsafe {
+        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        RECT { left: x, top: y, right: x + GetSystemMetrics(SM_CXVIRTUALSCREEN), bottom: y + GetSystemMetrics(SM_CYVIRTUALSCREEN) }
+    }
+}
 
 unsafe extern "system" fn add_monitor(_: HMONITOR, _: HDC, r: *mut RECT, list: LPARAM) -> BOOL {
     (*(list.0 as *mut Vec<RECT>)).push(*r);
@@ -30,6 +40,9 @@ fn displays() -> Vec<RECT> {
 }
 
 fn display(id: u32) -> Option<RECT> {
+    if id == ALL_DISPLAYS {
+        return (!displays().is_empty()).then(everything);
+    }
     id.checked_sub(DISPLAY_BASE).and_then(|i| displays().get(i as usize).copied())
 }
 
@@ -181,7 +194,20 @@ pub fn windows() -> Vec<WindowInfo> {
             out.push(WindowInfo { id, title, app_name, bundle_id: path, width, height });
         }
     }
-    for (i, r) in displays().iter().enumerate() {
+    let extra = displays();
+    // shortcut: All displays stays unlisted until the pipeline draws every monitor (video/windows.rs Other).
+    if false && !extra.is_empty() {
+        let r = everything();
+        out.push(WindowInfo {
+            id: ALL_DISPLAYS,
+            title: "All displays".into(),
+            app_name: "Displays".into(),
+            bundle_id: "sill:display".into(),
+            width: (r.right - r.left) as i64,
+            height: (r.bottom - r.top) as i64,
+        });
+    }
+    for (i, r) in extra.iter().enumerate() {
         out.push(WindowInfo {
             id: DISPLAY_BASE + i as u32,
             title: format!("Display {}", i + 2),

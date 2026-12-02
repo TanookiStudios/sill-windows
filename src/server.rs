@@ -68,11 +68,18 @@ pub struct Settings {
     pub capture_scale: f64,
     #[serde(default)]
     pub send_audio: bool,
+    /// The iPad's Prioritize Speed: the lowest delay (for games), or the best picture.
+    #[serde(default = "yes")]
+    pub prioritize_speed: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { max_fps: 60, bitrate: 15_000_000, capture_scale: 2.0, send_audio: false }
+        Settings { max_fps: 60, bitrate: 15_000_000, capture_scale: 2.0, send_audio: false, prioritize_speed: true }
     }
 }
 
@@ -85,7 +92,7 @@ impl Settings {
     pub fn load() -> Settings {
         let d = Settings::default();
         let Ok(s) = std::fs::read(Self::path()).map_err(|_| ()).and_then(|b| serde_json::from_slice::<Settings>(&b).map_err(|_| ())) else { return d };
-        d.with(Some(s.max_fps), Some(s.bitrate), Some(s.capture_scale), Some(s.send_audio))
+        d.with(Some(s.max_fps), Some(s.bitrate), Some(s.capture_scale), Some(s.send_audio), Some(s.prioritize_speed))
     }
 
     pub fn save(&self) {
@@ -94,7 +101,10 @@ impl Settings {
     }
 
     /// `self` with what a device asked for, where it's one of Sill's choices (SettingsChoices).
-    pub fn with(mut self, max_fps: Option<i64>, bitrate: Option<i64>, capture_scale: Option<f64>, send_audio: Option<bool>) -> Settings {
+    pub fn with(mut self, max_fps: Option<i64>, bitrate: Option<i64>, capture_scale: Option<f64>, send_audio: Option<bool>, prioritize_speed: Option<bool>) -> Settings {
+        if let Some(v) = prioritize_speed {
+            self.prioritize_speed = v;
+        }
         const BITRATES: [i64; 7] = [4_000_000, 8_000_000, 15_000_000, 25_000_000, 40_000_000, 80_000_000, 150_000_000];
         if let Some(v) = max_fps.filter(|v| [60, 120].contains(v)) {
             self.max_fps = v;
@@ -157,6 +167,8 @@ pub struct Hub {
     pub audio_note: Mutex<Option<String>>,
     /// The menus the devices see (menus.rs).
     pub menus: Mutex<crate::menus::State>,
+    /// The picture's quality against the network (video::Adapt).
+    pub adapt: Mutex<crate::video::Adapt>,
     /// Where the tray hears of connections (tray.rs).
     pub events: Mutex<Option<std::sync::mpsc::Sender<HubEvent>>>,
     /// Windows calls the network Public, which hides this PC from devices.
@@ -447,6 +459,7 @@ impl Hub {
             } else if !is_keyframe && c.in_flight.load(Ordering::SeqCst) > MAX_FRAMES_IN_FLIGHT {
                 c.needs_keyframe = true;
                 want_key = true;
+                self.adapt.lock().unwrap().note_drop();
                 continue;
             }
             c.in_flight.fetch_add(1, Ordering::SeqCst);
@@ -528,7 +541,7 @@ impl Host {
                 max_fps: s.max_fps,
                 bitrate: s.bitrate,
                 capture_scale: s.capture_scale,
-                prioritize_speed: true,
+                prioritize_speed: s.prioritize_speed,
                 virtual_display: false,
                 send_audio: Some(cfg!(feature = "sound") && s.send_audio),
             },
@@ -826,7 +839,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(host: Arc<H
                 let Ok(c) = serde_json::from_slice::<p::HostSettingsChange>(&payload) else { continue };
                 let changed = {
                     let mut s = host.hub.settings.lock().unwrap();
-                    let new = s.with(c.max_fps, c.bitrate, c.capture_scale, c.send_audio);
+                    let new = s.with(c.max_fps, c.bitrate, c.capture_scale, c.send_audio, c.prioritize_speed);
                     let changed = new != *s;
                     let picture = Settings { send_audio: s.send_audio, ..new } != *s;
                     *s = new;
@@ -889,10 +902,12 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(host: Arc<H
                 }
             }
             kind::CLIENT_STATS => {
-                // What the device really shows: the one line that proves the picture arrives.
+                // What the device really shows: the one line that proves the picture arrives, and
+                // what the quality follows on a weak network.
                 stats_seen += 1;
-                if stats_seen % 10 == 1 {
-                    if let Ok(s) = serde_json::from_slice::<p::ClientStats>(&payload) {
+                if let Ok(s) = serde_json::from_slice::<p::ClientStats>(&payload) {
+                    host.hub.adapt.lock().unwrap().observe(s.fps, s.frame_age_ms);
+                    if stats_seen % 10 == 1 {
                         crate::say!("{name} shows {} frames a second, {} ms behind this PC, network round trip {} ms.", s.fps, s.frame_age_ms, s.rtt_ms);
                     }
                 }

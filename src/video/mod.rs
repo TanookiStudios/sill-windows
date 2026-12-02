@@ -88,6 +88,62 @@ pub fn check_capture() {
     windows::check_capture();
 }
 
+/// The picture's quality against the network: when the device falls behind (frames dropped here
+/// for a slow link, frames shown well under what was sent, or the picture lagging), the encoder's
+/// bitrate goes down step by step, to a quarter at most; when all is well for a while, it climbs
+/// back. Pure, so it's tested anywhere; the pipeline applies what it says.
+#[derive(Debug, Clone)]
+pub struct Adapt {
+    /// The share of the chosen bitrate in use: 0.25 to 1.
+    pub scale: f64,
+    bad: u32,
+    good: u32,
+    drops: u32,
+    shown: Option<(i64, i64)>,
+}
+
+impl Default for Adapt {
+    fn default() -> Adapt {
+        Adapt { scale: 1.0, bad: 0, good: 0, drops: 0, shown: None }
+    }
+}
+
+impl Adapt {
+    /// A frame wasn't sent: the device's link had too many waiting.
+    pub fn note_drop(&mut self) {
+        self.drops += 1;
+    }
+
+    /// What the device said it shows: frames a second, and how far behind the PC.
+    pub fn observe(&mut self, fps: i64, age_ms: i64) {
+        self.shown = Some((fps, age_ms));
+    }
+
+    /// Once a second, with how many frames were sent in that second: the new scale when it changes.
+    pub fn tick(&mut self, sent_fps: i64) -> Option<f64> {
+        let behind = self.shown.take().is_some_and(|(fps, age)| (sent_fps >= 10 && fps * 4 < sent_fps * 3) || age > 150);
+        let struggling = std::mem::take(&mut self.drops) > 0 || behind;
+        if struggling {
+            self.bad += 1;
+            self.good = 0;
+        } else {
+            self.good += 1;
+            self.bad = 0;
+        }
+        if self.bad >= 2 && self.scale > 0.25 {
+            self.bad = 0;
+            self.scale = (self.scale * 0.7).max(0.25);
+            return Some(self.scale);
+        }
+        if self.good >= 5 && self.scale < 1.0 {
+            self.good = 0;
+            self.scale = (self.scale * 1.15).min(1.0);
+            return Some(self.scale);
+        }
+        None
+    }
+}
+
 /// Runs the picture for a moment (whether or not a device is connected) and says, in plain words,
 /// whether frames come out of the encoder: (passed, the words).
 pub fn check_picture(hub: &Hub) -> (bool, String) {
@@ -217,4 +273,31 @@ mod tests {
         assert_eq!(d.parameter_sets, None);
         assert_eq!(d.frame, vec![0, 0, 0, 4, 0x02, 0x01, 0xd0, 0x09]);
     }
+
+    #[test]
+    fn quality_follows_the_network() {
+        let mut a = super::Adapt::default();
+        assert_eq!(a.tick(60), None, "all well: nothing changes");
+        a.note_drop();
+        assert_eq!(a.tick(60), None, "one bad second isn't enough");
+        a.observe(30, 40);
+        assert_eq!(a.tick(60), Some(0.7), "two in a row: down to 70%");
+        for _ in 0..10 {
+            a.note_drop();
+            a.tick(60);
+        }
+        assert_eq!(a.scale, 0.25, "never below a quarter");
+        a.observe(8, 40);
+        assert_eq!(a.tick(8), None, "a still screen sends few frames: showing few isn't falling behind");
+        let mut up = None;
+        for _ in 0..5 {
+            up = a.tick(60).or(up);
+        }
+        assert!(up.is_some_and(|s| s > 0.25 && s < 0.3), "five good seconds: a step back up, {up:?}");
+        a.observe(60, 400);
+        a.tick(60);
+        a.observe(60, 400);
+        assert!(a.tick(60).is_some(), "a picture lagging 400 ms behind counts too");
+    }
 }
+
