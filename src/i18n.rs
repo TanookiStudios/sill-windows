@@ -64,4 +64,19 @@ mod tests {
         assert_eq!(m.len(), 1);
         assert!(tables().contains_key("es") && tables().contains_key("de"));
     }
+
+    #[test]
+    fn translations_keep_their_blanks() {
+        let blanks = |s: &str| {
+            let mut v: Vec<String> = s.split('{').skip(1).filter_map(|p| p.split_once('}').map(|(a, _)| a.to_string())).collect();
+            v.sort();
+            v
+        };
+        for (lang, table) in tables() {
+            assert!(table.len() > 100, "{lang}: {} texts", table.len());
+            for (en, tr) in table {
+                assert_eq!(blanks(en), blanks(tr), "{lang}: {en:?} became {tr:?}");
+            }
+        }
+    }
 }

@@ -52,6 +52,7 @@ pub fn start(hub: Arc<Hub>, settings: Settings, rect: Arc<Mutex<Rect>>) {
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
                 }
+                crate::secure::attach_to_input_desktop();
                 let result = if software {
                     super::soft::Soft::new(&hub, &rect).and_then(|mut s| s.run(&hub))
                 } else {

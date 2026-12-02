@@ -66,8 +66,8 @@ mod imp {
         let n = ctx().host.hub.client_count();
         match n {
             0 => t("Sill for Windows"),
-            1 => format!("{}: {}", t("Sill for Windows"), t("1 device connected")),
-            n => format!("{}: {n} {}", t("Sill for Windows"), t("devices connected")),
+            1 => t("Sill for Windows: 1 device connected"),
+            n => t("Sill for Windows: {n} devices connected").replace("{n}", &n.to_string()),
         }
     }
 
@@ -125,7 +125,7 @@ mod imp {
         for e in events {
             match e {
                 crate::server::HubEvent::Connected(name) if crate::prefs::get().notify_connect => {
-                    balloon(&t("Device connected"), &format!("{name} {}", t("is now connected to this PC.")));
+                    balloon(&t("Device connected"), &t("{name} is now connected to this PC.").replace("{name}", &name));
                 }
                 _ => {}
             }
@@ -155,7 +155,7 @@ mod imp {
     unsafe fn menu(h: HWND) {
         let c = ctx();
         let m = CreatePopupMenu().unwrap_or_default();
-        item(m, 0, &format!("{} {}", t("Sill for Windows"), crate::update::VERSION), false);
+        item(m, 0, &t("Sill for Windows {v}").replace("{v}", crate::update::VERSION), false);
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
         let connected = c.host.hub.connected();
         let paired = c.host.trust.list();
@@ -164,19 +164,19 @@ mod imp {
             item(devices, 0, &t("No device is connected"), false);
         }
         for (i, (_, name, _)) in connected.iter().enumerate().take(50) {
-            item(devices, DISCONNECT + i, &format!("{} {name}", t("Disconnect")), true);
+            item(devices, DISCONNECT + i, &t("Disconnect {name}").replace("{name}", name), true);
         }
         let _ = AppendMenuW(devices, MF_SEPARATOR, 0, None);
         if paired.is_empty() {
             item(devices, 0, &t("Nothing is paired yet"), false);
         }
         for (i, (_, name)) in paired.iter().enumerate().take(50) {
-            item(devices, UNPAIR + i, &format!("{} {name}…", t("Unpair")), true);
+            item(devices, UNPAIR + i, &t("Unpair {name}…").replace("{name}", name), true);
         }
         if paired.len() > 1 {
             item(devices, UNPAIR_ALL, &t("Unpair every device…"), true);
         }
-        let label = if connected.is_empty() { t("Devices") } else { format!("{} ({})", t("Devices"), connected.len()) };
+        let label = if connected.is_empty() { t("Devices") } else { t("Devices ({n})").replace("{n}", &connected.len().to_string()) };
         let _ = AppendMenuW(m, MF_POPUP, devices.0 as usize, &HSTRING::from(label));
         item(m, PAIR, &t("Pair an iPad or iPhone…"), true);
         if c.host.hub.network_public.load(Ordering::SeqCst) {
@@ -225,7 +225,7 @@ mod imp {
             i if (UNPAIR..UNPAIR + 50).contains(&i) => {
                 if let Some((fp, name)) = paired.get(i - UNPAIR).cloned() {
                     std::thread::spawn(move || {
-                        if confirm(&t("Unpair"), &format!("{} {name}? {}", t("Unpair"), t("It can pair again later with a new code.")), &t("Unpair")) {
+                        if confirm(&t("Unpair"), &t("Unpair {name}? It can pair again later with a new code.").replace("{name}", &name), &t("Unpair")) {
                             host.hub.disconnect_device(&fp, &t("This PC unpaired you. To use it again, pair with a new code."));
                             match host.trust.remove(&fp) {
                                 Ok(()) => crate::say!("Unpaired {name}."),
@@ -256,7 +256,7 @@ mod imp {
                             host.hub.network_public.store(crate::net::network_is_public() == Some(true), Ordering::SeqCst);
                             tell(&t("Network"), t("This network is Private now. Your iPad can find this PC."));
                         }
-                        Err(e) => tell(&t("Network"), format!("{} {e}.", t("The network wasn't changed:"))),
+                        Err(e) => tell(&t("Network"), t("The network wasn’t changed: {why}.").replace("{why}", &e)),
                     }
                 });
             }

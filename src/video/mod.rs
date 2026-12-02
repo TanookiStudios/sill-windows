@@ -172,11 +172,11 @@ pub fn check_picture(hub: &Hub) -> (bool, String) {
     hub.checking.store(false, Ordering::SeqCst);
     let t = crate::i18n::t;
     let (ok, words, log) = match (first, second) {
-        (true, true) => (true, format!("{} {took} ms.", t("The picture works: this PC captured its screen and made the video. The first frame took")), format!("Picture check passed: first frame in {took} ms, and a fresh one on request.")),
+        (true, true) => (true, t("The picture works: this PC captured its screen and made the video. The first frame took {ms} ms.").replace("{ms}", &took.to_string()), format!("Picture check passed: first frame in {took} ms, and a fresh one on request.")),
         (true, false) => (true, t("The picture works, but the video encoder was slow to send a fresh frame, so a device may wait a few seconds for its picture."), "Picture check: video works, but the encoder ignored a request for a fresh frame. A device joining a still screen may wait up to 4 seconds for its picture.".to_string()),
         _ => {
             let why = hub.video_error.lock().unwrap().clone().unwrap_or_else(|| "nothing came out of the encoder in 8 seconds".into());
-            (false, format!("{} {why}.", t("The picture doesn't work yet:")), format!("Picture check FAILED: {why}"))
+            (false, t("The picture doesn’t work yet: {why}.").replace("{why}", &why), format!("Picture check FAILED: {why}"))
         }
     };
     if ok { crate::say!("{log}") } else { crate::warn!("{log}") }

@@ -11,13 +11,14 @@ const FIRST_ASK: u32 = 5;
 const DAY: u64 = 24 * 60 * 60;
 
 pub fn note() -> Vec<String> {
+    let t = crate::i18n::t;
     [
         "I already used Sill to reach my Mac from my iPad, and I loved it. My Windows PC had nothing like it, so I asked whether Sill could talk to Windows too. This is the answer.",
         "It’s free and open source, and it’ll stay that way. Your iPad talks straight to your PC, encrypted, with no account and no server in between. Sill itself is Noah Saffer’s work. I built the Windows end.",
         "If it saves you a few trips to your desk, a tip helps me keep building things like this.",
         "So, from me to you: thank you for giving it a try.",
     ]
-    .map(String::from)
+    .map(t)
     .to_vec()
 }
 
@@ -129,12 +130,12 @@ pub fn send_log() {
 /// The note on its own, from the Start menu.
 pub fn show_note() {
     let choice = crate::notice::show(crate::notice::Notice {
-        title: "About Maddie".into(),
+        title: crate::i18n::t("About Maddie"),
         heading: None,
         paragraphs: note(),
         signature: true,
-        footer: Some("© 2026 Maddie".into()),
-        buttons: vec!["Support my work".into(), "Close".into()],
+        footer: Some(crate::i18n::t("© 2026 Maddie")),
+        buttons: vec![crate::i18n::t("Support my work"), crate::i18n::t("Close")],
     });
     if choice == Some(0) {
         open(SUPPORT_URL);
@@ -148,12 +149,12 @@ pub fn ask_if_due() {
     }
     std::thread::spawn(|| {
         let choice = crate::notice::show(crate::notice::Notice {
-            title: "A note from Maddie".into(),
-            heading: Some("Enjoying Sill for Windows?".into()),
+            title: crate::i18n::t("A note from Maddie"),
+            heading: Some(crate::i18n::t("Enjoying Sill for Windows?")),
             paragraphs: note(),
             signature: true,
             footer: None,
-            buttons: vec!["Support my work".into(), "Maybe later".into(), "Don’t ask again".into()],
+            buttons: vec![crate::i18n::t("Support my work"), crate::i18n::t("Maybe later"), crate::i18n::t("Don’t ask again")],
         });
         let answer = match choice {
             Some(0) => Answer::Support,

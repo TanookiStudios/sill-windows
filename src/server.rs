@@ -122,6 +122,24 @@ impl Settings {
     }
 }
 
+/// What `Hub::add_sink` hands out: every message for a device, in order.
+pub struct Sink {
+    pub id: u64,
+    rx: mpsc::UnboundedReceiver<Out>,
+    in_flight: Arc<AtomicUsize>,
+}
+
+impl Sink {
+    /// The next message (blocks); None once the hub lets go.
+    pub fn next(&mut self) -> Option<Arc<Vec<u8>>> {
+        let out = self.rx.blocking_recv()?;
+        if out.frame {
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        }
+        Some(out.data)
+    }
+}
+
 /// What the tray is told about.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HubEvent {
@@ -167,6 +185,11 @@ pub struct Hub {
     pub audio_note: Mutex<Option<String>>,
     /// The menus the devices see (menus.rs).
     pub menus: Mutex<crate::menus::State>,
+    /// The picture is held (not captured): the lock screen helper's picture shows instead, or, in
+    /// the helper, the secure desktop isn't up.
+    pub hold: std::sync::atomic::AtomicBool,
+    /// The lock screen helper's picture is what devices see, and their input goes to it.
+    pub secure_active: std::sync::atomic::AtomicBool,
     /// The picture's quality against the network (video::Adapt).
     pub adapt: Mutex<crate::video::Adapt>,
     /// Where the tray hears of connections (tray.rs).
@@ -184,7 +207,8 @@ impl Hub {
 
     /// Whether the picture should run: a device is connected, or the startup check is on.
     pub fn wanted(&self) -> bool {
-        self.checking.load(Ordering::SeqCst) || (self.client_count() > 0 && !matches!(*self.source.lock().unwrap(), p::StreamSource::None {}))
+        !self.hold.load(Ordering::SeqCst)
+            && (self.checking.load(Ordering::SeqCst) || (self.client_count() > 0 && !matches!(*self.source.lock().unwrap(), p::StreamSource::None {})))
     }
 
     /// The stream's rate: the highest any device's panel wants, up to the setting.
@@ -327,6 +351,22 @@ impl Hub {
                 let _ = c.tx.send(Out { data: m.clone(), frame: false });
             }
         }
+    }
+
+    /// Every device waits for the next keyframe (a new picture source starts).
+    pub fn request_keyframe_from_devices(&self) {
+        for c in self.clients.lock().unwrap().values_mut() {
+            c.needs_keyframe = true;
+        }
+    }
+
+    /// A stand-in device that receives everything a real one would, for the lock screen helper's
+    /// pipe: what it gets goes to the person's own Sill.
+    pub fn add_sink(&self) -> Sink {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let id = self.register(tx, in_flight.clone(), "the lock screen helper's pipe".into(), [0; 32]);
+        Sink { id, rx, in_flight }
     }
 
     /// Who's connected: (session, paired name, key).
@@ -752,6 +792,8 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(host: Arc<H
         }
         match h.kind {
             kind::PING => host.hub.send(id, p::message(kind::PONG, h.timestamp, false, &payload)),
+            // The lock screen helper's picture is showing: its input goes there.
+            kind::INPUT | kind::KEYFRAME_REQUEST if host.hub.secure_active.load(Ordering::SeqCst) => crate::secure::forward(h.kind, &payload),
             kind::INPUT => match serde_json::from_slice::<p::InputEvent>(&payload) {
                 Ok(e) => {
                     host.hub.note_input(id, matches!(e, p::InputEvent::Pointer { .. } | p::InputEvent::Scroll { .. }));

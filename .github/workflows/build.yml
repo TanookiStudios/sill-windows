@@ -9,8 +9,6 @@ jobs:
   windows:
     name: Windows build and tests
     runs-on: windows-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -80,13 +78,27 @@ jobs:
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" installer\sill.iss
           Copy-Item installer\Output\SillSetup.exe dist\SillSetup.exe
-      - name: Try the installer, for real
+      - name: Try the installer, for real (just for this person, then for everyone)
         shell: pwsh
         run: |
-          Start-Process dist\SillSetup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
-          $exe = 'C:\Program Files\Sill for Windows\SillHost.exe'
-          if (-not (Test-Path $exe)) { throw 'SillHost.exe was not installed' }
+          # Just for this person: no administrator, under Local AppData, starting at sign-in.
+          Start-Process dist\SillSetup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER' -Wait
+          $exe = "$env:LOCALAPPDATA\Programs\Sill for Windows\SillHost.exe"
+          if (-not (Test-Path $exe)) { throw "SillHost.exe was not installed for this person ($exe)" }
           & $exe --help | Select-Object -First 1
+          $run = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).'Sill for Windows'
+          if ($run -notlike "*SillHost.exe*") { throw "no start-at-sign-in entry: $run" }
+          $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Sill for Windows"
+          foreach ($l in 'Sill for Windows.lnk', 'Sill for Windows settings.lnk', 'About Maddie.lnk') { if (-not (Test-Path "$menu\$l")) { throw "no Start menu entry $l" } }
+          Start-Process "$env:LOCALAPPDATA\Programs\Sill for Windows\unins000.exe" -ArgumentList '/VERYSILENT' -Wait
+          Start-Sleep 3
+          if (Test-Path $exe) { throw 'uninstall left the program behind' }
+          if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).'Sill for Windows') { throw 'uninstall left the sign-in entry' }
+          'Installed and uninstalled just for this person, cleanly.'
+          # For everyone: Program Files and the firewall rule.
+          Start-Process dist\SillSetup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/ALLUSERS' -Wait
+          $exe = 'C:\Program Files\Sill for Windows\SillHost.exe'
+          if (-not (Test-Path $exe)) { throw 'SillHost.exe was not installed for everyone' }
           netsh advfirewall firewall show rule name="Sill for Windows" | Select-String 'Enabled|Direction|Action|Profiles|Program'
           if ($LASTEXITCODE -ne 0) { throw 'no firewall rule' }
           Start-Process 'C:\Program Files\Sill for Windows\unins000.exe' -ArgumentList '/VERYSILENT' -Wait
@@ -95,7 +107,7 @@ jobs:
           netsh advfirewall firewall show rule name="Sill for Windows" | Out-Null
           if ($LASTEXITCODE -eq 0) { throw 'uninstall left the firewall rule behind' }
           $global:LASTEXITCODE = 0
-          'Installed and uninstalled cleanly.'
+          'Installed and uninstalled for everyone, cleanly.'
       - name: Photograph the new windows, and update a copy for real
         # Not allowed to fail quietly: a missing window or an update that doesn't restart fails the build.
         shell: pwsh
@@ -157,6 +169,31 @@ jobs:
           Get-Process SillHost -ErrorAction SilentlyContinue | Stop-Process -Force
           if (-not $done) { throw 'the update did not restart Sill' }
           'The copy updated itself and started again.'
+      - name: The lock screen helper, installed, connected and removed
+        shell: pwsh
+        run: |
+          & target\release\SillHost.exe --install-service
+          if ($LASTEXITCODE -ne 0) { throw 'the helper did not install' }
+          $svc = Get-CimInstance Win32_Service -Filter "Name='SillSecure'"
+          "service: $($svc.State), runs $($svc.PathName) as $($svc.StartName)"
+          if ($svc.State -ne 'Running') { throw 'the helper service is not running' }
+          if ($svc.PathName -notlike '*Program Files\Sill for Windows\Helper\SillSecure.exe*') { throw 'the helper must run from Program Files' }
+          # The person's own Sill, with the setting on, connects to the helper.
+          $env:SILL_HOME = "$env:RUNNER_TEMP\secure"; New-Item -ItemType Directory -Force $env:SILL_HOME | Out-Null
+          '{"lock_screen":true}' | Set-Content "$env:SILL_HOME\prefs.json"
+          $dir = "$env:RUNNER_TEMP\secure-run"; New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target\release\SillHost.exe "$dir\SillHost.exe"
+          $p = Start-Process "$dir\SillHost.exe" -ArgumentList '--port','18201','--no-update-check' -PassThru
+          $end = (Get-Date).AddSeconds(40); $linked = $false
+          do { Start-Sleep 1; $linked = (Get-ChildItem "$dir\Sill-log*.txt" -ErrorAction SilentlyContinue | Select-String -Pattern 'lock screen helper is connected' -Quiet) } while (-not $linked -and (Get-Date) -lt $end)
+          Get-Process SillSecure -ErrorAction SilentlyContinue | Format-Table Id, SessionId, ProcessName
+          Get-Content "$dir\Sill-log.txt" -ErrorAction SilentlyContinue | Select-String 'helper|secure|Lock screen'
+          Stop-Process $p -ErrorAction SilentlyContinue
+          if (-not $linked) { throw "the person's Sill never connected to the helper" }
+          & target\release\SillHost.exe --uninstall-service
+          if (Get-Service SillSecure -ErrorAction SilentlyContinue) { throw 'the helper service was left behind' }
+          if (Test-Path 'C:\Program Files\Sill for Windows\Helper') { throw 'the helper file was left behind' }
+          'Installed, connected and removed cleanly.'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -168,9 +205,71 @@ jobs:
           name: SillHost-windows
           path: dist/
           if-no-files-found: error
-      - name: Publish the release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+
+  windows-arm:
+    name: Windows on ARM build and tests
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests (without sound, whose encoder library doesn't build for ARM here)
+        env:
+          SILL_E2E_NO_VIDEO: "1"
+        run: cargo test --release -- --nocapture
+      - name: Build SillHost.exe for ARM
+        run: cargo build --release
+      - name: Package
         shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist, dist-arm64 | Out-Null
+          Copy-Item target\release\SillHost.exe dist-arm64\SillHost.exe
+          Copy-Item README.md dist\README.txt
+          Copy-Item LICENSE dist\LICENSE.txt
+          Copy-Item THIRD-PARTY-NOTICES.txt dist\THIRD-PARTY-NOTICES.txt
+          & dist-arm64\SillHost.exe --help | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw 'the ARM build does not run' }
+      - name: Build the ARM installer
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y | Out-Null
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $iscc = Get-ChildItem 'C:\Program Files*\Inno Setup 6\ISCC.exe' | Select-Object -First 1
+          & $iscc.FullName "/DAppVersion=$version" /DArm64 installer\sill.iss
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item installer\Output\SillSetup-arm64.exe out\SillSetup-arm64.exe
+          Copy-Item dist-arm64\SillHost.exe out\SillHost-arm64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SillHost-windows-arm64
+          path: out/
+          if-no-files-found: error
+
+  release:
+    name: Publish the release (tags only)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, windows-arm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: SillHost-windows
+          path: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: SillHost-windows-arm64
+          path: arm64
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME dist\SillSetup.exe dist\SillHost.exe --title "Sill for Windows $env:GITHUB_REF_NAME" --notes-file RELEASE-NOTES.md
+        run: |
+          # A tag whose message says "beta" is a test version: only people who asked for test versions get it.
+          pre=""
+          if git tag -l --format='%(contents)' "$GITHUB_REF_NAME" | grep -qi beta; then pre="--prerelease"; fi
+          gh release create "$GITHUB_REF_NAME" x64/SillSetup.exe x64/SillHost.exe arm64/SillSetup-arm64.exe arm64/SillHost-arm64.exe \
+            --title "Sill for Windows $GITHUB_REF_NAME" --notes-file RELEASE-NOTES.md $pre

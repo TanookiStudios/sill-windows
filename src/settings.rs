@@ -59,8 +59,9 @@ fn apply(key: &str, value: &str) {
         }
         return;
     }
-    if key == "lock_screen" && on != crate::prefs::get().lock_screen {
-        crate::secure::set_enabled(on);
+    // The helper needs Windows' permission to go in or out: the setting changes only if it did.
+    if key == "lock_screen" && on != crate::prefs::get().lock_screen && !crate::secure::set_enabled(on) {
+        return;
     }
     crate::prefs::update(|p| match key {
         "keep_awake" => p.keep_awake = on,

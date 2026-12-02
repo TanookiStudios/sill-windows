@@ -110,10 +110,11 @@ mod imp {
                 let _ = DeleteObject(f);
             };
             let _ = SetBkMode(dc, TRANSPARENT);
-            line(&format!("On your iPad, open Sill, tap {}, and scan this.", c.name), font(18, 400), 4, 30);
-            line("Or tap Enter Code Instead and type:", font(16, 400), 40, 26);
+            let t = crate::i18n::t;
+            line(&t("On your iPad, open Sill, tap {name}, and scan this.").replace("{name}", &c.name), font(18, 400), 4, 30);
+            line(&t("Or tap Enter Code Instead and type:"), font(16, 400), 40, 26);
             line(&crate::pairing::grouped(&c.digits), font(34, 600), 66, 48);
-            line("This code works once. A new one appears after 5 minutes.", font(13, 400), 116, 22);
+            line(&t("This code works once. A new one appears after 5 minutes."), font(13, 400), 116, 22);
         }
         drop(guard);
         let _ = EndPaint(h, &ps);

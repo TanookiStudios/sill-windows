@@ -30,7 +30,7 @@ fn main() {
     // Already running (opened again from Start): that copy shows its pairing window, and this one
     // goes before touching the log.
     if let Ok(o) = options(args.clone()) {
-        if o.updated_from.is_none() && !o.check && !o.about && !o.settings && !o.forget && sill_windows::tray::signal_running(o.port) {
+        if o.updated_from.is_none() && o.secure.is_none() && !o.check && !o.about && !o.settings && !o.forget && sill_windows::tray::signal_running(o.port) {
             println!("Sill is already running; its pairing window is showing.");
             return;
         }
@@ -89,12 +89,14 @@ struct Options {
     check: bool,
     about: bool,
     settings: bool,
+    /// The lock screen helper's roles: (install, uninstall, service, helper).
+    secure: Option<&'static str>,
     update_check: bool,
     updated_from: Option<String>,
 }
 
 fn options(args: Vec<String>) -> Result<Options, String> {
-    let mut o = Options { port: 7455, bitrate_mbps: None, max_side: 2560, name: None, forget: false, check: false, about: false, settings: false, update_check: true, updated_from: None };
+    let mut o = Options { port: 7455, bitrate_mbps: None, max_side: 2560, name: None, forget: false, check: false, about: false, settings: false, secure: None, update_check: true, updated_from: None };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut value = |what: &str| it.next().ok_or(format!("{a} needs {what}"));
@@ -107,6 +109,10 @@ fn options(args: Vec<String>) -> Result<Options, String> {
             "--check" => o.check = true,
             "--about" => o.about = true,
             "--settings" => o.settings = true,
+            "--install-service" => o.secure = Some("install"),
+            "--uninstall-service" => o.secure = Some("uninstall"),
+            "--service" => o.secure = Some("service"),
+            "--secure-helper" => o.secure = Some("helper"),
             "--no-update-check" => o.update_check = false,
             "--updated-from" => o.updated_from = Some(protocol::safe_label(&value("a version")?, 16)),
             "--help" | "-h" => {
@@ -133,6 +139,13 @@ fn run(args: Vec<String>) -> Result<(), String> {
     if o.settings {
         sill_windows::settings::show();
         return Ok(());
+    }
+    match o.secure {
+        Some("install") => return sill_windows::secure::install_service(),
+        Some("uninstall") => return sill_windows::secure::uninstall_service(),
+        Some("service") => return sill_windows::secure::run_service(),
+        Some("helper") => return sill_windows::secure::run_helper(),
+        _ => {}
     }
     // The copy an update replaced: wait for it to quit and let go of the network port.
     if let Some(from) = &o.updated_from {
@@ -209,6 +222,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
     let host = Arc::new(server::Host::new(identity, trust, name.clone(), launch_id, hub.clone(), input, window.clone(), o.port)?);
     sill_windows::catalog::start(host.clone());
     sill_windows::tray::start(sill_windows::tray::Ctx { host: host.clone(), args: args.clone() });
+    sill_windows::secure::start_link(hub.clone());
     if o.update_check {
         sill_windows::update::start(hub.clone(), args);
     }

@@ -172,7 +172,7 @@ pub fn check_now(hub: Arc<Hub>, args: Vec<String>) {
         let said = match platform::check(&hub, &args, true) {
             Ok(Some(words)) => words,
             Ok(None) => return,
-            Err(e) => format!("Sill couldn't look for updates: {e}."),
+            Err(e) => crate::i18n::t("Sill couldn’t look for updates: {why}.").replace("{why}", &e),
         };
         crate::notice::show(crate::notice::Notice {
             title: crate::i18n::t("Sill for Windows update"),
@@ -192,7 +192,7 @@ pub fn go_back(hub: Arc<Hub>, args: Vec<String>) {
             crate::notice::show(crate::notice::Notice {
                 title: crate::i18n::t("Sill for Windows update"),
                 heading: None,
-                paragraphs: vec![format!("{} {e}.", crate::i18n::t("Sill couldn't go back:"))],
+                paragraphs: vec![crate::i18n::t("Sill couldn’t go back: {why}.").replace("{why}", &e)],
                 signature: false,
                 footer: None,
                 buttons: vec![crate::i18n::t("OK")],
@@ -210,7 +210,7 @@ pub fn whats_new(from: &str) {
     std::thread::spawn(|| {
         crate::notice::show(crate::notice::Notice {
             title: crate::i18n::t("What's new"),
-            heading: Some(format!("{} {VERSION}", crate::i18n::t("What's new in Sill for Windows"))),
+            heading: Some(crate::i18n::t("What's new in Sill for Windows {v}").replace("{v}", VERSION)),
             paragraphs: notes_paragraphs(NOTES),
             signature: false,
             footer: None,
@@ -313,7 +313,7 @@ mod platform {
         let list = releases()?;
         let skip = prefs.skip_version.as_deref().and_then(version);
         let Some(r) = pick_newer(&list, &version(VERSION).unwrap_or_default(), prefs.beta, skip.as_deref()) else {
-            return Ok(Some(format!("{} ({VERSION}).", t("You have the newest version of Sill for Windows"))));
+            return Ok(Some(t("You have the newest version of Sill for Windows ({v}).").replace("{v}", VERSION)));
         };
         let installed = installed();
         let file = fetch(r, installed)?;
@@ -327,7 +327,7 @@ mod platform {
             crate::say!("Updating to {v} by itself, as set in Sill's settings.");
             return apply(installed, &file, args, &v).map(|_| None);
         }
-        let mut paragraphs = vec![if r.summary.is_empty() { format!("{} {VERSION}.", t("You have")) } else { r.summary.clone() }];
+        let mut paragraphs = vec![if r.summary.is_empty() { t("You have {v}.").replace("{v}", VERSION) } else { r.summary.clone() }];
         if r.prerelease {
             paragraphs.push(t("This is a test version, offered because you turned on test versions."));
         }
@@ -341,10 +341,10 @@ mod platform {
         } else {
             show(Notice {
                 title: t("Sill for Windows update"),
-                heading: Some(format!("{} {v} {}", t("Sill for Windows"), t("is ready"))),
+                heading: Some(t("Sill for Windows {v} is ready").replace("{v}", &v)),
                 paragraphs,
                 signature: false,
-                footer: Some(format!("{} {VERSION}. {}", t("You have"), t("The download was checked against GitHub’s fingerprint for it."))),
+                footer: Some(format!("{} {}", t("You have {v}.").replace("{v}", VERSION), t("The download was checked against GitHub’s fingerprint for it."))),
                 buttons: vec![t("Update now"), t("Later")],
             })
         };
@@ -362,8 +362,8 @@ mod platform {
         let v = r.tag.trim_start_matches('v').to_string();
         let choice = show(Notice {
             title: t("Sill for Windows update"),
-            heading: Some(format!("{} {v}?", t("Go back to version"))),
-            paragraphs: vec![format!("{} {VERSION} {} {v}. {} {VERSION} {}", t("Sill goes from"), t("back to"), t("It won't offer"), t("again until a newer version than it comes out."))],
+            heading: Some(t("Go back to version {v}?").replace("{v}", &v)),
+            paragraphs: vec![t("Sill goes from {now} back to {v}. It won’t offer {now} again until a newer version comes out.").replace("{now}", VERSION).replace("{v}", &v)],
             signature: false,
             footer: None,
             buttons: vec![t("Go back"), t("Cancel")],

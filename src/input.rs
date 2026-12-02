@@ -754,6 +754,7 @@ fn contact(pen: bool, x: i32, y: i32, phase: Phase) {
 
 #[cfg(windows)]
 fn post(action: Action) {
+    crate::secure::attach_to_input_desktop();
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
     let mouse = |dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS| INPUT {

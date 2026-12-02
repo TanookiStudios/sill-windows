@@ -1,173 +1,167 @@
 # Sill for Windows
 
 Sill for Windows lets the **Sill** app on an iPad or iPhone show your Windows PC's screen and
-control it: its whole screen or one window, with the keyboard, trackpad gestures and clipboard. It speaks the
-same language as Sill's own Mac app, so the normal Sill app from the App Store works with it as it
-is. Nothing needs changing on the iPad.
+control it: the whole screen, one window, or every monitor at once, with touch, the trackpad,
+gestures, the keyboard, menus and the clipboard. It speaks the same language as Sill's own Mac app,
+so the normal Sill app from the App Store works with it as it is. Nothing needs changing on the iPad.
 
-This is version 0.1, the first working version. Read **What's not done yet** before you rely on it.
+It's an independent project, built to work with [Sill](https://getsill.app) by Noah Saffer, but not
+made, endorsed or supported by Sill's developer. Help and downloads:
+**https://sillforwindows.tanookistudios.com**.
 
 ## What you need
 
-- A Windows 10 or Windows 11 PC. Its graphics chip has to be able to make HEVC video (also called
-  H.265). Almost every PC from 2016 or later can: Intel 6th generation or newer, NVIDIA GTX 950 or
-  newer, and AMD RX 400 or newer.
+- A Windows 10 or Windows 11 PC, on an Intel, AMD or ARM processor. A graphics chip that can make
+  HEVC video (also called H.265) gives the best picture: almost every PC from 2016 or later can
+  (Intel 6th generation or newer, NVIDIA GTX 950 or newer, AMD RX 400 or newer). Without one, Sill
+  uses Windows' own software encoder, at a smaller picture and 30 frames a second.
 - An iPad or iPhone with the **Sill** app from the App Store.
 - Both on the **same Wi‑Fi network**.
 
 ## Install it
 
 Go to **https://sillforwindows.tanookistudios.com** on the Windows PC and click **Download for
-Windows**. That gets `SillSetup.exe`, the installer. It sets up the firewall for you, adds Sill to the
-Start menu, and can start it when you sign in.
+Windows**. That gets `SillSetup.exe`. Run it. It installs just for you, with no administrator
+needed, adds Sill to the Start menu, and starts Sill when you sign in to Windows.
 
-If you'd rather not install anything, the same page has **Single program**, which gets
-`SillHost.exe`. Put it in any folder and run it from there. The steps below use that one.
-
-## Start it the first time
-
-1. Double-click **SillHost.exe**.
-2. Windows may show a blue box that says **"Windows protected your PC"**. That's because the program
+1. Windows may show a blue box that says **"Windows protected your PC"**. That's because the program
    isn't signed by a company yet. Click **More info**, then **Run anyway**.
-3. Windows may ask whether to let **SillHost** use the network ("Windows Defender Firewall has
-   blocked some features"). Tick **Private networks** and click **Allow access**. If you skip this,
-   the iPad won't be able to find the PC.
-4. Two windows open. The black one is Sill itself: leave it open the whole time you use Sill, because
-   closing it stops Sill. The white one, **Pair with Sill**, shows a big **QR code** (a square of
-   black and white blocks) and a **12-digit code**. That's how you pair the iPad.
-5. Within about 10 seconds the black window should say **Picture check passed**. That means this PC
-   can capture its screen and make the video.
+2. The first time Sill starts, Windows may ask whether to let it use the network. Tick **Private
+   networks** and click **Allow access**. If you skip this, the iPad won't find the PC.
+3. Sill's pink icon appears by the clock, and a window called **Pair with Sill** shows a big
+   **QR code** and a **12-digit code**. That's how you pair the iPad.
 
-If something goes wrong, read the last lines of the black window: they say what happened in plain
-words. Everything it says is also saved in **Sill-log.txt**, next to SillHost.exe. Your pairing code
-is never saved there.
+(`SillHost.exe` on its own is still in each release, so copies that were never installed can update.)
 
 ## Pair the iPad (once)
 
 1. Open **Sill** on the iPad. Your PC appears in the list by its name, with **Not paired** under it.
 2. Tap the PC's name. The iPad opens its camera.
-3. Point the camera at the QR code in the white window on the PC. In a moment the iPad says it's
-   paired and shows the PC's screen, and the white window goes away.
-   - If the camera won't read the code, tap **Enter Code Instead** on the iPad and type the 12 digits
-     shown under the QR code.
+3. Point the camera at the QR code. In a moment the iPad says it's paired and shows the PC's screen.
+   - If the camera won't read the code, tap **Enter Code Instead** on the iPad and type the 12 digits.
    - A code works once, for 5 minutes. After that the window shows a new one by itself.
-   - If you closed the white window, tapping the PC's name on the iPad brings it back.
+   - To pair another device later, click Sill's icon by the clock and choose **Pair an iPad or iPhone**.
 4. From now on, tap the PC's name and it connects straight away. No code needed.
+
+## Sill's icon by the clock
+
+Sill runs quietly in the background. Click its icon by the clock (it may be under the little arrow)
+for everything: **Devices** (disconnect one, or unpair one or all), **Pair an iPad or iPhone**,
+**Make this network Private** (when Windows calls it Public, which hides the PC), **Check the
+picture**, **Settings**, **Check for updates**, **Go back to the last version**, **Send my log**,
+**Show the log**, **About Maddie**, and **Quit Sill**. A notification says when a device connects.
 
 ## Using it
 
-Use Sill just as you would with a Mac. Its trackpad, taps, right-clicks, scrolling and typing all
+Use Sill just as you would with a Mac. Taps, the trackpad, right-clicks, scrolling and typing all
 reach Windows, and a keyboard attached to the iPad works too. Holding a key down repeats it.
 
 - **One window instead of the whole screen.** Open **Apps** on the iPad. Your open windows are
   there with little pictures, and tapping one brings it to the front and shows just that window.
-  Windows shows it by showing that part of the screen, so if something else covers it on the PC, you
-  see what's covering it. If you minimize it, the picture waits until it's back. **Desktop** goes back to
-  the whole screen.
-- **Other apps.** **Apps** also lists what's in your Start menu. Tap one to open it, and its window
-  streams. Store apps aren't in that list, but their windows are once they're open.
-- **A second monitor.** Extra monitors appear in **Apps** as Display 2, Display 3 and so on.
+- **Other monitors.** Extra monitors appear in **Apps** as Display 2, Display 3 and so on, and
+  **All displays** shows every monitor side by side. Sideways (portrait) monitors are turned upright.
+- **Other apps.** **Apps** also lists what's in your Start menu. Tap one to open it.
 - **Copy and paste.** With **Share Clipboard** on in the iPad's Settings, text you copy on either
   one can be pasted on the other.
-- **Menus.** The **Menus** button in Sill's bar shows the menus of the window you're using, and
-  tapping an item chooses it on the PC. This works for programs with classic Windows menus, such as
-  Device Manager, Notepad++, 7-Zip, Audacity and FileZilla. Most newer apps, like Chrome, Office,
-  File Explorer and the new Notepad, draw their own menus, and Windows gives no way to read those,
-  so Sill says so instead. Programs running as administrator can't be controlled this way either.
+- **Menus.** The **Menus** button in Sill's bar shows the menus of the window you're using, for
+  programs with classic Windows menus (Device Manager, Notepad++, 7-Zip, Audacity, FileZilla). Most
+  newer apps draw their own menus, which Windows gives no way to read.
+- **Quality.** The iPad's Settings panel changes quality, resolution and frame rate (60, or 120 for
+  iPads with ProMotion screens). **Prioritize Speed** there gives the lowest delay, for games; off, the
+  encoder takes a little longer for a better picture. On weak Wi‑Fi, Sill lowers the quality by itself
+  until the picture keeps up, and raises it again when it can.
+- **HDR screens** are converted for the iPad, using the **SDR content brightness** in Windows'
+  display settings as white.
+- **Away from home.** A paired iPad can reach the PC through Tailscale or another VPN. There's nothing
+  to turn on.
 - **Sound isn't in the downloads.** The code for it is here, but it's only included if you build the
   program yourself with `cargo build --release --features sound`. Windows has no built-in encoder for
   the format Sill needs, and the free one's license doesn't cover the AAC patents.
-- **Quality.** The iPad's Settings panel changes quality, resolution and frame rate. Sill remembers
-  them.
-- **Away from home.** A paired iPad can reach the PC through Tailscale or another VPN. There's nothing to
-  turn on: Sill tells the iPad its addresses when they connect at home.
 
-Three- and four-finger trackpad gestures do this:
+## Settings
 
-| Gesture             | On Windows                                       |
-|---------------------|--------------------------------------------------|
-| Swipe up            | Task View (all your windows)                     |
-| Swipe down          | Back to the previous window (Alt+Tab)            |
-| Swipe left or right | The next or previous virtual desktop             |
-| Pinch in            | Start                                            |
-| Spread out          | Show the desktop                                 |
+Click Sill's icon by the clock and choose **Settings** (or **Sill for Windows settings** in the
+Start menu):
 
-Mac keys become Windows keys like this:
+- **Start Sill when I sign in to Windows**, **Keep the PC awake while a device is connected**, and
+  **Show a notification when a device connects**.
+- **Language**: English, Español or Deutsch, or the same as Windows.
+- **Show the PC's mouse pointer in the picture**, for apps where the iPad's own pointer isn't enough.
+- **Taps and Apple Pencil act as** a mouse, Windows touch (for touch apps and pinch-zoom), or a pen
+  (for drawing apps, which then ignore your palm). Sill's app doesn't send Pencil pressure, so a pen
+  draws at one steady pressure.
+- **The Command key acts as** Ctrl or the Windows key, and **Command-Space opens** Start, Search, or
+  nothing (Ctrl+Space).
+- **Trackpad gestures**: what each three- or four-finger swipe and pinch does: Task View, the last
+  app, virtual desktops, Start, the desktop, snapping, maximizing, minimizing or closing a window, a
+  screenshot, or nothing.
+- **Update automatically while no device is connected**, and **Get test versions before everyone else**.
+- **Show the lock screen and Windows' permission prompts** (see below).
 
-| On the iPad keyboard      | On Windows                         |
+Keys go in by where they are on the keyboard, as a real keyboard's do, so Windows' own keyboard
+layout decides what they type: set Windows to the same layout as your iPad's keyboard. Typed text
+(including from the on-screen keyboard) arrives exactly as typed, whatever the layout.
+
+| On the iPad keyboard      | On Windows (as set)                |
 |---------------------------|------------------------------------|
-| Command (⌘)               | Ctrl                               |
+| Command (⌘)               | Ctrl, or the Windows key           |
 | Control (⌃)               | Ctrl                               |
 | Option (⌥)                | Alt                                |
 | Shift (⇧)                 | Shift                              |
-| Command-Space             | the Windows key (Start and search) |
+| Command-Space             | Start, Search, or Ctrl+Space       |
 | Delete (⌫)                | Backspace                          |
 | Forward Delete (⌦)        | Delete                             |
 | Return, Tab, Esc, arrows, F1–F12, Home, End, Page Up, Page Down | the same keys |
 
-So ⌘C copies, ⌘V pastes, ⌘Z undoes, ⌘S saves, and ⌥Tab switches windows, just as Ctrl+C,
-Ctrl+V, Ctrl+Z, Ctrl+S and Alt+Tab do on Windows.
+## The lock screen and permission prompts
 
-To stop, click the black window on the PC and press **Ctrl+C**, or close it. The iPad then says
-the PC quit.
+Windows hides the lock screen and its "Do you want to allow this app to make changes" prompts from
+ordinary screen-sharing programs. With **Show the lock screen and Windows' permission prompts** on,
+Sill installs a small helper that runs with Windows' own permissions (Windows asks you once), and
+the iPad shows those screens and can type into them, including your PC's password. Only devices
+you've paired can use it. Turning the setting off removes the helper.
 
 ## Updates
 
-Sill for Windows looks for a new version when it starts and twice a day after that. When there is
-one, it downloads it, checks it against the fingerprint GitHub publishes for it, and then shows a
-small window with **Update now** and **Later**. It only asks while no iPad or iPhone is connected.
-**Update now** puts the new version in place and starts Sill again. If you installed Sill with
-SillSetup.exe, Windows asks for permission first, as it does for any installer. To turn update
-checks off, start Sill with `--no-update-check`.
+Sill looks for a new version when it starts and twice a day after that. When there is one, it
+downloads it, checks it against the fingerprint GitHub publishes for it, and offers it with **Update
+now** and **Later**, only while no iPad or iPhone is connected. With **Update automatically** on, it
+installs quietly instead. After an update, a short window says what's new. **Go back to the last
+version** in the menu undoes an update, and that version isn't offered again until a newer one comes
+out. **Get test versions** offers test releases too. To turn update checks off entirely, start Sill
+with `--no-update-check`.
 
 ## About Maddie
 
-Sill for Windows is free. **About Maddie** in the Start menu (or `SillHost --about`) shows a short
-note from me with a **Support my work** button. After you've used Sill a few times, the same note
-shows once when Sill starts, with **Maybe later** and **Don't ask again**. It never shows while an
-iPad or iPhone is connected.
+Sill for Windows is free. **About Maddie** in the menu and the Start menu shows a short note from me
+with a **Support my work** button. After you've used Sill a few times, the same note shows once when
+Sill starts, with **Maybe later** and **Don't ask again**. It never shows while a device is connected.
 
 ## If something goes wrong
 
-- **Windows says "Smart App Control blocked an app that may be unsafe"** and there's no Run anyway
-  button. Smart App Control only lets signed programs run, and Sill for Windows isn't signed yet.
-  The only way past it today is to turn Smart App Control off: open **Start**, type **Smart App
-  Control**, open it, and choose **Off**. Think first: on many PCs it can't be turned back on without
-  reinstalling Windows. A signed version would fix this properly.
-- **An HDR screen looks too bright on the iPad.** From 0.1.2 Sill converts an HDR screen's picture
-  for the device, using the **SDR content brightness** in Windows' display settings as white. The
-  black window says so when it does. If the picture is still too bright or too dark, send the log.
-- **The PC isn't in the iPad's list.** Check both are on the same Wi‑Fi. If the black window says
-  Windows calls this network **Public**, open **Settings**, then **Network & internet**, then **Wi‑Fi**
-  (or **Ethernet**), then your network's properties, and choose **Private network**. Then check the firewall:
-  open the **Start** menu, type **Allow an app through Windows Firewall**, open it, click
-  **Change settings**, find **SillHost** in the list, and tick both boxes next to it. Click **OK**
-  and restart SillHost.
-- **The PC is listed but tapping it does nothing, or it says it couldn't connect.** Same firewall
-  fix as above. Also make sure the black window is still open on the PC.
-- **The black window says Picture check FAILED, or the iPad connects but stays black.** The line
-  says why. "no hardware HEVC (H.265) encoder" means this PC's graphics chip can't make the video
-  Sill needs.
-- **The picture freezes when a "Do you want to allow this app to make changes" box appears, or on
-  the lock screen.** Windows hides those screens from every screen-sharing program. The picture
-  comes back once they're gone.
-- **Clicks don't work in one particular window.** That window belongs to a program running as
-  administrator. Windows doesn't let normal programs click into those. Right-click SillHost.exe
-  and choose **Run as administrator** if you need to control them.
-- **To unpair every iPad and iPhone,** open the folder with SillHost.exe, click the address bar,
-  type `cmd` and press Enter. In the window that opens, type `SillHost --forget-devices` and press
-  Enter. Each device pairs again with a new code next time.
+The [help page](https://sillforwindows.tanookistudios.com/help.html) covers the common problems. The
+quickest way to report one is **Send my log** in Sill's menu: it opens the bug form with your
+details filled in and shows you the log file to attach. Your pairing code is never in the log.
+
+- **Smart App Control blocked it**, with no Run anyway button: Smart App Control only lets signed
+  programs run, and Sill for Windows isn't signed yet. The only way past it today is to turn it off
+  (Start, type **Smart App Control**, choose **Off**). On many PCs it can't be turned back on without
+  reinstalling Windows, so think first.
+- **The PC isn't in the iPad's list**: check both are on the same Wi‑Fi, then choose **Make this
+  network Private** in Sill's menu if it's there.
+- **The picture is black**: choose **Check the picture** in Sill's menu. It says why in plain words.
+- **Clicks don't work in one window**: that window belongs to a program running as administrator,
+  which Windows doesn't let other programs click into.
 
 ## What's not done yet
 
-- Menus of apps that draw their own instead of using Windows' classic menus (see **Menus** above).
-- Images on the clipboard: text only, as in Sill itself.
-- The Windows lock screen and administrator prompts: Windows keeps those from every screen-sharing
-  program, so the picture waits until they're gone. You can't unlock the PC from the iPad. While the
-  PC is locked, the iPad gets no windows, sound or clipboard, and can't open or close anything.
+- Menus of apps that draw their own instead of using Windows' classic menus.
+- Images on the clipboard, Apple Pencil pressure, and game controllers: Sill's iPad app doesn't send
+  them, so they need Sill itself to add them first.
 - Pairing by USB cable isn't set up the way the Mac does it. The iPad may still find the PC over the
   cable if Apple's Windows app (Apple Devices, from the Microsoft Store) is installed, but that's
   untested. Reaching the PC over the open internet without a VPN isn't possible, as with Sill on a Mac.
+- Sound, in the downloads (see **Using it**).
 - A signed program, so Windows still shows its blue warning the first time.
 
 ## What has been tested, and how
