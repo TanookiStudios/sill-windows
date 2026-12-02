@@ -1,0 +1,15 @@
+PackageIdentifier: TanookiStudios.SillForWindows
+PackageVersion: 0.2.1
+InstallerType: inno
+Scope: user
+InstallModes: [interactive, silent, silentWithProgress]
+UpgradeBehavior: install
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/TanookiStudios/sill-windows/releases/download/v0.2.1/SillSetup.exe
+  InstallerSha256: 86D552D4326A09DAF48A37426C797D5F38A55F34C0EB0FD0EB8A30891D185426
+- Architecture: arm64
+  InstallerUrl: https://github.com/TanookiStudios/sill-windows/releases/download/v0.2.1/SillSetup-arm64.exe
+  InstallerSha256: 3E8EF43DA5A93E6493C97C88810254F4B98A8810AFE8F341D35AE8489D6DB7FF
+ManifestType: installer
+ManifestVersion: 1.6.0
