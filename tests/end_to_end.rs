@@ -537,7 +537,17 @@ async fn catalog_and_clipboard_on_windows() {
     let find = |t: &str| list["windows"].as_array().unwrap().iter().find(|w| w["title"] == t).unwrap_or_else(|| panic!("{t} listed")).clone();
     let (rear_id, front_id) = (find("Sill rear probe")["id"].as_u64().unwrap() as u32, find("Sill front probe")["id"].as_u64().unwrap() as u32);
     let in_front = || unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as usize as u32;
+    // A click on the front window's title bar, as a person would, puts it in front for sure (both
+    // sit at 300,240; a program that just opened may not get the front by itself).
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetCursorPos(420, 252);
+        let click = |f| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: f, ..Default::default() } } };
+        SendInput(&[click(MOUSEEVENTF_LEFTDOWN), click(MOUSEEVENTF_LEFTUP)], std::mem::size_of::<INPUT>() as i32);
+    }
+    tokio::time::sleep(Duration::from_millis(600)).await;
     println!("in front before the pick: {} (rear {rear_id}, front {front_id})", in_front());
+    assert_eq!(in_front(), front_id, "the test's setup: the front window must be in front before the pick");
     let pick = serde_json::to_vec(&serde_json::json!({"window": {"_0": rear_id}})).unwrap();
     s.write_all(&p::message(kind::SELECT_SOURCE, p::now(), false, &pick)).await.unwrap();
     s.flush().await.unwrap();
