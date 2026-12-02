@@ -115,6 +115,8 @@ pub struct ToneMap {
     /// The captured image's copy, which the pass reads.
     frame: ID3D11Texture2D,
     turn: u32,
+    /// The size Windows announced for the screen's images (the first copy's size).
+    announced: (u32, u32),
     source: ID3D11ShaderResourceView,
     target: ID3D11RenderTargetView,
     size: (u32, u32),
@@ -163,6 +165,7 @@ impl ToneMap {
             look: look.ok_or("HDR settings")?,
             frame: from.clone(),
             turn,
+            announced: (d.Width, d.Height),
             source: source.ok_or("HDR image")?,
             target: target.ok_or("HDR image")?,
             size: (w, h),
@@ -182,9 +185,10 @@ impl ToneMap {
         let (mut have, mut got) = (D3D11_TEXTURE2D_DESC::default(), D3D11_TEXTURE2D_DESC::default());
         self.frame.GetDesc(&mut have);
         image.GetDesc(&mut got);
-        if (got.Width, got.Height, got.Format) != (have.Width, have.Height, have.Format) {
+        let (w, h) = picture_in(self.announced, (got.Width, got.Height));
+        if (w, h, got.Format) != (have.Width, have.Height, have.Format) {
             let desc = D3D11_TEXTURE2D_DESC {
-                Width: got.Width, Height: got.Height, MipLevels: 1, ArraySize: 1, Format: got.Format,
+                Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: got.Format,
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT,
                 BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, CPUAccessFlags: 0, MiscFlags: 0,
             };
@@ -192,12 +196,13 @@ impl ToneMap {
             device.CreateTexture2D(&desc, None, Some(&mut frame)).map_err(|e| format!("a screen's image: {e}"))?;
             let frame = frame.ok_or("a screen's image")?;
             device.CreateShaderResourceView(&frame, None, Some(&mut source)).map_err(|e| format!("a screen's image: {e}"))?;
-            crate::say!("A screen's image came in at {}×{} (format {}), not the {}×{} (format {}) Windows announced: the picture follows the image.", got.Width, got.Height, got.Format.0, have.Width, have.Height, have.Format.0);
+            crate::say!("A screen's image came in at {}×{} (format {}), announced as {}×{} (format {}): the picture uses its {w}×{h}.", got.Width, got.Height, got.Format.0, self.announced.0, self.announced.1, have.Format.0);
             self.frame = frame;
             self.source = source.ok_or("a screen's image")?;
-            self.size = if self.turn % 2 == 1 { (got.Height, got.Width) } else { (got.Width, got.Height) };
+            self.size = if self.turn % 2 == 1 { (h, w) } else { (w, h) };
         }
-        context.CopyResource(&self.frame, image);
+        let area = D3D11_BOX { left: 0, top: 0, front: 0, right: w, bottom: h, back: 1 };
+        context.CopySubresourceRegion(&self.frame, 0, 0, 0, 0, image, 0, Some(&area));
         Ok(())
     }
 
@@ -216,6 +221,20 @@ impl ToneMap {
         // Unbound, so the video processor may read the result.
         context.OMSetRenderTargets(None, None);
         context.PSSetShaderResources(0, Some(&[None]));
+    }
+}
+
+/// The part of a captured image that is the screen, from the announced size and the image's: all of
+/// it normally; the announced part when the image is padded beyond it (it starts at the top left);
+/// the whole image when Windows announced a sideways screen's size the other way round.
+pub fn picture_in(announced: (u32, u32), image: (u32, u32)) -> (u32, u32) {
+    let ((aw, ah), (iw, ih)) = (announced, image);
+    if aw <= iw && ah <= ih {
+        (aw, ah)
+    } else if ah <= iw && aw <= ih {
+        (ah, aw)
+    } else {
+        (iw, ih)
     }
 }
 
@@ -495,6 +514,16 @@ mod tests {
             assert!(got.iter().all(|&v| v > 0), "nothing black: {got:?}");
             assert_eq!(got, want);
         }
+    }
+
+
+    #[test]
+    fn finds_the_screen_in_the_image() {
+        assert_eq!(picture_in((1920, 1080), (1920, 1080)), (1920, 1080), "the usual case");
+        assert_eq!(picture_in((1680, 1050), (1920, 1080)), (1680, 1050), "padded: the announced part");
+        assert_eq!(picture_in((1440, 2560), (2560, 1440)), (2560, 1440), "sideways, announced turned");
+        assert_eq!(picture_in((1050, 1680), (1920, 1080)), (1680, 1050), "padded and announced turned");
+        assert_eq!(picture_in((2560, 1440), (1920, 1080)), (1920, 1080), "smaller than announced: all of it");
     }
 
 }

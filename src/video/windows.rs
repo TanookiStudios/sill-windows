@@ -89,8 +89,7 @@ pub fn check_capture() {
 }
 
 /// One desktop image from a plain Direct3D device, with none of the video parts, through the same
-/// pass the picture uses (turned upright, sized from the real image). With SILL_SNAPSHOT set to a
-/// file name, the upright image is saved there as a BMP.
+/// pass the picture uses (turned upright, sized from the real image).
 unsafe fn capture_one_image() -> Result<String> {
     let (adapter, output, _) = find_output(None)?;
     let mut device = None;
@@ -130,7 +129,8 @@ unsafe fn capture_one_image() -> Result<String> {
     let image = image.ok_or("no image came in 3 seconds")?;
     let mut d = D3D11_TEXTURE2D_DESC::default();
     image.GetDesc(&mut d);
-    let (uw, uh) = if turn % 2 == 1 { (d.Height, d.Width) } else { (d.Width, d.Height) };
+    let (pw, ph) = super::hdr::picture_in((dd.ModeDesc.Width, dd.ModeDesc.Height), (d.Width, d.Height));
+    let (uw, uh) = if turn % 2 == 1 { (ph, pw) } else { (pw, ph) };
     let shaders = super::hdr::Shaders::new(&device)?;
     let upright = texture(&device, uw, uh, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET)?;
     // Started at the announced size, as the picture is, so the pass has to follow the real one.
@@ -156,31 +156,11 @@ unsafe fn capture_one_image() -> Result<String> {
     context.Unmap(&read, 0);
     let lit = rows.chunks(4).filter(|p| p[0] > 8 || p[1] > 8 || p[2] > 8).count();
     let lit = lit * 100 / (uw * uh) as usize;
-    if let Some(path) = std::env::var_os("SILL_SNAPSHOT") {
-        std::fs::write(&path, bmp(uw, uh, &rows)).map_err(err("saving the snapshot"))?;
-    }
     let name = adapter.GetDesc1().map(|d| String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string()).unwrap_or_default();
     Ok(format!(
         "{}×{} announced, {}×{} image, turned {}°, upright {uw}×{uh}, {lit}% not black, from {name}",
         dd.ModeDesc.Width, dd.ModeDesc.Height, d.Width, d.Height, turn * 90
     ))
-}
-
-/// A top-down 32-bit BMP of BGRA rows.
-fn bmp(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
-    let mut f = Vec::with_capacity(54 + bgra.len());
-    f.extend_from_slice(b"BM");
-    f.extend_from_slice(&(54 + bgra.len() as u32).to_le_bytes());
-    f.extend_from_slice(&[0; 4]);
-    f.extend_from_slice(&54u32.to_le_bytes());
-    f.extend_from_slice(&40u32.to_le_bytes());
-    f.extend_from_slice(&(w as i32).to_le_bytes());
-    f.extend_from_slice(&(-(h as i32)).to_le_bytes());
-    f.extend_from_slice(&1u16.to_le_bytes());
-    f.extend_from_slice(&32u16.to_le_bytes());
-    f.extend_from_slice(&[0; 24]);
-    f.extend_from_slice(bgra);
-    f
 }
 
 /// DXGI_MODE_ROTATION as quarter turns: 1 = 90°, 2 = 180°, 3 = 270°.
@@ -539,7 +519,7 @@ impl Pipeline {
             None => {
                 let mut got = D3D11_TEXTURE2D_DESC::default();
                 t.GetDesc(&mut got);
-                (got.Width, got.Height)
+                super::hdr::picture_in((d.Width, d.Height), (got.Width, got.Height))
             }
         };
         if !self.all && size != (d.Width, d.Height) {
@@ -548,7 +528,10 @@ impl Pipeline {
         }
         match &self.pass {
             Some(pass) => pass.draw(&self.context),
-            None => self.context.CopyResource(&self.desktop, &t),
+            None => {
+                let area = D3D11_BOX { left: 0, top: 0, front: 0, right: d.Width, bottom: d.Height, back: 1 };
+                self.context.CopySubresourceRegion(&self.desktop, 0, 0, 0, 0, &t, 0, Some(&area));
+            }
         }
         Ok(())
     }
