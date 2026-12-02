@@ -1,6 +1,6 @@
 # A small window for tests/end_to_end.rs's input test: a text box and a panel. It reports where they
 # are, then writes what really reached them, so the test checks Windows' own view of the input.
-param([string]$Dir, [string]$Title = 'Sill input probe', [switch]$Plain, [int]$X = 300, [int]$Y = 240)
+param([string]$Dir, [string]$Title = 'Sill input probe', [switch]$Plain, [int]$X = 300, [int]$Y = 240, [switch]$German)
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $f = New-Object System.Windows.Forms.Form
@@ -31,6 +31,11 @@ $f.Add_Resize({ & $note ("state " + $f.WindowState) })
 $f.Add_FormClosed({ & $note "closed" })
 $f.Add_Shown({
   $f.Activate()
+  # -German: this window's keyboard layout is German, as a German PC's would be.
+  if ($German) {
+    Add-Type -Namespace Probe -Name Kb -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr LoadKeyboardLayout(string id, uint flags);'
+    [Probe.Kb]::LoadKeyboardLayout('00000407', 1) | Out-Null
+  }
   $tb = $t.RectangleToScreen($t.ClientRectangle); $pb = $p.RectangleToScreen($p.ClientRectangle)
   $s = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $o = @{ screenW = $s.Width; screenH = $s.Height; textX = $tb.X + 40; textY = $tb.Y + 12; panelX = $pb.X + 100; panelY = $pb.Y + 100 }

@@ -14,13 +14,113 @@
 //! | Return, Tab, Esc, arrows, F1–F24, Home/End/Page Up/Page Down, number pad | the same keys |
 //!
 //! So ⌘C, ⌘V, ⌘Z, ⌘S, ⌘A, ⌘F and ⌘W do what Ctrl+C… do on Windows, and ⌥Tab is Alt+Tab.
+//! Sill's settings can make ⌘ the Windows key instead, and ⌘Space open Search or nothing.
 //! Typed text arrives as Unicode characters and is typed as they are, whatever the keyboard layout.
+//! Keys go in by where they are on the keyboard (scan codes), as a real keyboard's do, so Windows'
+//! own layout decides what they type: on a German PC, the key a US keyboard calls Y types z.
+//!
+//! Taps and the Pencil are a mouse by default; Sill's settings can make them Windows touch (for
+//! touch apps and pinch-zoom) or a pen (for drawing apps, which then ignore the palm).
 //!
 //! Pointer positions are fractions of the streamed picture, mapped onto the captured monitor's
 //! rectangle on the virtual desktop. Scrolls are fractions of the picture too, turned into wheel
 //! units (120 per notch, about 50 pixels).
 
 use crate::protocol::{InputEvent, PointerAction};
+
+/// What ⌘Space does.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum SpaceAction {
+    /// The Windows key: Start and its search, Spotlight's place.
+    #[default]
+    Start,
+    /// Windows' search (Win+S).
+    Search,
+    /// Nothing special: Ctrl+Space (or Win+Space).
+    Keys,
+}
+
+/// How the device's keyboard maps onto Windows', from Sill's settings.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct KeyMap {
+    /// ⌘ is the Windows key, not Ctrl.
+    pub command_win: bool,
+    pub space: SpaceAction,
+}
+
+impl KeyMap {
+    pub fn from_prefs(p: &crate::prefs::Prefs) -> KeyMap {
+        KeyMap {
+            command_win: p.command_key == "win",
+            space: match p.command_space.as_str() {
+                "search" => SpaceAction::Search,
+                "none" => SpaceAction::Keys,
+                _ => SpaceAction::Start,
+            },
+        }
+    }
+}
+
+/// What taps and the Pencil are on Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum PointerMode {
+    #[default]
+    Mouse,
+    Touch,
+    Pen,
+}
+
+impl PointerMode {
+    pub fn from_prefs(p: &crate::prefs::Prefs) -> PointerMode {
+        match p.touch_mode.as_str() {
+            "touch" => PointerMode::Touch,
+            "pen" => PointerMode::Pen,
+            _ => PointerMode::Mouse,
+        }
+    }
+}
+
+/// What a trackpad gesture can do: (setting value, words for the settings window).
+pub const GESTURE_ACTIONS: &[(&str, &str)] = &[
+    ("taskview", "Task View"),
+    ("switch", "Switch to the last app"),
+    ("desktop-right", "Next virtual desktop"),
+    ("desktop-left", "Previous virtual desktop"),
+    ("start", "Start"),
+    ("desktop", "Show the desktop"),
+    ("snap-left", "Snap the window left"),
+    ("snap-right", "Snap the window right"),
+    ("maximize", "Maximize the window"),
+    ("minimize", "Minimize the window"),
+    ("close", "Close the window"),
+    ("screenshot", "Take a screenshot"),
+    ("none", "Nothing"),
+];
+
+/// The gestures Sill sends: (name on the wire, words for the settings window).
+pub const GESTURES: &[(&str, &str)] = &[
+    ("swipeUp", "Three-finger swipe up"),
+    ("swipeDown", "Three-finger swipe down"),
+    ("swipeLeft", "Three-finger swipe left"),
+    ("swipeRight", "Three-finger swipe right"),
+    ("pinch", "Pinch in"),
+    ("spread", "Spread out"),
+];
+
+/// Each gesture's action until someone changes it: Mission Control is Task View, a Space is a
+/// virtual desktop, Apps is Start, Show Desktop is Show Desktop, and the front app's windows (no
+/// Windows match) is the last app.
+pub fn default_gesture_action(gesture: &str) -> &'static str {
+    match gesture {
+        "swipeUp" => "taskview",
+        "swipeDown" => "switch",
+        "swipeLeft" => "desktop-right",
+        "swipeRight" => "desktop-left",
+        "pinch" => "start",
+        "spread" => "desktop",
+        _ => "none",
+    }
+}
 
 /// The captured monitor on the virtual desktop, in physical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -97,11 +197,16 @@ fn is_modifier_usage(usage: u16) -> bool {
     (0xE0..=0xE7).contains(&usage)
 }
 
-/// The modifier keys a device's flags ask for, as left-hand virtual keys (⌘ and ⌃ are both Ctrl).
-pub fn modifier_keys(flags: u64) -> Vec<u16> {
+/// The modifier keys a device's flags ask for, as left-hand virtual keys (⌘ and ⌃ are both Ctrl,
+/// unless ⌘ is set to be the Windows key).
+pub fn modifier_keys(flags: u64, map: KeyMap) -> Vec<u16> {
     let mut v = Vec::new();
-    if flags & (COMMAND | CONTROL) != 0 {
+    let command_ctrl = flags & COMMAND != 0 && !map.command_win;
+    if flags & CONTROL != 0 || command_ctrl {
         v.push(VK_LCONTROL);
+    }
+    if flags & COMMAND != 0 && map.command_win {
+        v.push(VK_LWIN);
     }
     if flags & OPTION != 0 {
         v.push(VK_LMENU);
@@ -123,11 +228,21 @@ pub struct Keys {
     held: Vec<u16>,
     /// For each key down: the modifiers pressed for it, let go again with its up.
     added: std::collections::HashMap<u16, Vec<u16>>,
+    pub map: KeyMap,
+}
+
+/// A key's virtual key with Sill's settings applied (⌘ as the Windows key).
+fn mapped_key(usage: u16, map: KeyMap) -> Option<(u16, bool)> {
+    match usage {
+        0xE3 if map.command_win => Some((VK_LWIN, true)),
+        0xE7 if map.command_win => Some((0x5C, true)), // right Windows key
+        _ => virtual_key(usage),
+    }
 }
 
 impl Keys {
     pub fn key(&mut self, usage: u16, down: bool, flags: u64) -> Vec<Stroke> {
-        let Some((vk, ext)) = virtual_key(usage) else { return vec![] };
+        let Some((vk, ext)) = mapped_key(usage, self.map) else { return vec![] };
         if is_modifier_usage(usage) {
             if down && !self.held.contains(&vk) {
                 self.held.push(vk);
@@ -136,28 +251,33 @@ impl Keys {
             }
             return vec![(vk, ext, down)];
         }
-        // ⌘Space alone: the Windows key, which opens Start and its search (Spotlight's place).
-        if opens_start(usage, flags) {
+        // ⌘Space alone: the Windows key, which opens Start and its search (Spotlight's place), or
+        // Windows' search, as set.
+        if opens_start(usage, flags) && self.map.space != SpaceAction::Keys {
             if !down {
                 return vec![];
             }
             let mut s: Vec<Stroke> = self.held.iter().rev().map(|&h| (h, extended_modifier(h), false)).collect();
             self.held.clear();
-            s.extend([(VK_LWIN, true, true), (VK_LWIN, true, false)]);
+            s.extend([(VK_LWIN, true, true)]);
+            if self.map.space == SpaceAction::Search {
+                s.extend([(0x53, false, true), (0x53, false, false)]); // S
+            }
+            s.push((VK_LWIN, true, false));
             return s;
         }
         if down {
-            let extra: Vec<u16> = modifier_keys(flags).into_iter().filter(|m| !self.held.contains(m)).collect();
-            let mut s: Vec<Stroke> = extra.iter().map(|&m| (m, false, true)).collect();
+            let extra: Vec<u16> = modifier_keys(flags, self.map).into_iter().filter(|m| !self.held.contains(m)).collect();
+            let mut s: Vec<Stroke> = extra.iter().map(|&m| (m, extended_modifier(m), true)).collect();
             s.push((vk, ext, true));
             if let Some(old) = self.added.insert(usage, extra) {
-                s.extend(old.into_iter().rev().map(|m| (m, false, false)));
+                s.extend(old.into_iter().rev().map(|m| (m, extended_modifier(m), false)));
             }
             s
         } else {
             let mut s = vec![(vk, ext, false)];
             if let Some(extra) = self.added.remove(&usage) {
-                s.extend(extra.into_iter().rev().map(|m| (m, false, false)));
+                s.extend(extra.into_iter().rev().map(|m| (m, extended_modifier(m), false)));
             }
             s
         }
@@ -167,10 +287,10 @@ impl Keys {
     pub fn release_all(&mut self) -> Vec<Stroke> {
         let mut s: Vec<Stroke> = Vec::new();
         for (usage, extra) in self.added.drain() {
-            if let Some((vk, ext)) = virtual_key(usage) {
+            if let Some((vk, ext)) = mapped_key(usage, self.map) {
                 s.push((vk, ext, false));
             }
-            s.extend(extra.into_iter().map(|m| (m, false, false)));
+            s.extend(extra.into_iter().map(|m| (m, extended_modifier(m), false)));
         }
         s.extend(self.held.drain(..).map(|h| (h, extended_modifier(h), false)));
         s
@@ -181,9 +301,34 @@ fn opens_start(usage: u16, flags: u64) -> bool {
     usage == 0x2C && flags & (COMMAND | CONTROL | OPTION | SHIFT) == COMMAND
 }
 
-/// Right Ctrl and right Alt are extended keys: letting one go has to say so too.
+/// Right Ctrl, right Alt and the Windows keys are extended keys: letting one go has to say so too.
 fn extended_modifier(vk: u16) -> bool {
-    vk == 0xA3 || vk == 0xA5
+    matches!(vk, 0xA3 | 0xA5 | VK_LWIN | 0x5C)
+}
+
+/// Where a typing key is on a US keyboard, as its scan code: sent as a scan code, Windows' own
+/// layout decides what it types, as with a real keyboard. Keys whose meaning doesn't move between
+/// layouts (modifiers, arrows, F-keys) aren't here and go in as virtual keys.
+pub fn us_scan_code(vk: u16) -> Option<u16> {
+    const LETTERS: [u16; 26] = [0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C];
+    Some(match vk {
+        0x41..=0x5A => LETTERS[(vk - 0x41) as usize],
+        0x31..=0x39 => vk - 0x31 + 0x02, // 1–9
+        0x30 => 0x0B,                    // 0
+        0xBD => 0x0C,                    // - _
+        0xBB => 0x0D,                    // = +
+        0xDB => 0x1A,                    // [ {
+        0xDD => 0x1B,                    // ] }
+        0xDC => 0x2B,                    // \ |
+        0xBA => 0x27,                    // ; :
+        0xDE => 0x28,                    // ' "
+        0xC0 => 0x29,                    // ` ~
+        0xBC => 0x33,                    // , <
+        0xBE => 0x34,                    // . >
+        0xBF => 0x35,                    // / ?
+        0xE2 => 0x56,                    // the extra key beside left Shift on ISO keyboards
+        _ => return None,
+    })
 }
 
 /// Whether a held key repeats: not Caps Lock, Num Lock, the volume keys, or ⌘Space.
@@ -219,6 +364,18 @@ pub enum Action {
     Wheel { vertical: i32, horizontal: i32 },
     Keys(Vec<Stroke>),
     Unicode(Vec<u16>),
+    /// A finger or pen on the screen, in Windows touch or pen mode.
+    Contact { pen: bool, x: i32, y: i32, phase: Phase },
+}
+
+/// A touch or pen contact's step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Phase {
+    Down,
+    Move,
+    Up,
+    /// A pen above the screen, not touching it.
+    Hover,
 }
 
 #[derive(Default)]
@@ -227,6 +384,9 @@ pub struct Translator {
     wheel: Wheel,
     /// Mouse buttons a device holds down: (left, right).
     buttons: (bool, bool),
+    pub mode: PointerMode,
+    /// A touch or pen contact is down.
+    touching: bool,
 }
 
 impl Translator {
@@ -234,6 +394,9 @@ impl Translator {
     /// leave a button or a modifier held on the PC.
     pub fn release(&mut self) -> Vec<Action> {
         let mut a = Vec::new();
+        if std::mem::take(&mut self.touching) {
+            a.push(Action::Contact { pen: self.mode == PointerMode::Pen, x: 0, y: 0, phase: Phase::Up });
+        }
         if std::mem::take(&mut self.buttons.0) {
             a.push(Action::Button { right: false, down: false });
         }
@@ -254,6 +417,25 @@ impl Translator {
             Action::MoveTo(px, py)
         };
         match event {
+            // Touch or pen mode: the left button is a contact; right clicks stay the mouse's.
+            InputEvent::Pointer { action, x, y } if self.mode != PointerMode::Mouse && !matches!(action, PointerAction::RightDown | PointerAction::RightUp) => {
+                let Action::MoveTo(px, py) = point(*x, *y) else { unreachable!() };
+                let pen = self.mode == PointerMode::Pen;
+                let phase = match action {
+                    PointerAction::LeftDown => {
+                        self.touching = true;
+                        Phase::Down
+                    }
+                    PointerAction::LeftUp if self.touching => {
+                        self.touching = false;
+                        Phase::Up
+                    }
+                    PointerAction::Move if self.touching => Phase::Move,
+                    PointerAction::Move if pen => Phase::Hover,
+                    _ => return vec![Action::MoveTo(px, py)], // a finger has no hover: the pointer just follows
+                };
+                vec![Action::Contact { pen, x: px, y: py, phase }]
+            }
             InputEvent::Pointer { action, x, y } => {
                 let mut a = vec![point(*x, *y)];
                 let press = match action {
@@ -320,16 +502,33 @@ impl Translator {
 /// is a virtual desktop, Apps is Start, Show Desktop is Show Desktop, and the front app's windows
 /// (no Windows match) is the previous window.
 pub fn gesture_strokes(name: &str) -> Vec<Stroke> {
+    action_strokes(default_gesture_action(name))
+}
+
+/// A gesture's strokes with Sill's settings applied.
+pub fn gesture_strokes_with(name: &str, chosen: &std::collections::BTreeMap<String, String>) -> Vec<Stroke> {
+    action_strokes(chosen.get(name).map(String::as_str).unwrap_or_else(|| default_gesture_action(name)))
+}
+
+/// One of `GESTURE_ACTIONS` as key strokes.
+pub fn action_strokes(action: &str) -> Vec<Stroke> {
     const CTRL: (u16, bool) = (VK_LCONTROL, false);
     const WIN: (u16, bool) = (VK_LWIN, true);
     const ALT: (u16, bool) = (VK_LMENU, false);
-    let (mods, key): (&[(u16, bool)], Option<(u16, bool)>) = match name {
-        "swipeUp" => (&[WIN], Some((VK_TAB, false))),
-        "swipeDown" => (&[ALT], Some((VK_TAB, false))),
-        "swipeLeft" => (&[CTRL, WIN], Some((0x27, true))), // the desktop to the right
-        "swipeRight" => (&[CTRL, WIN], Some((0x25, true))), // the desktop to the left
-        "pinch" => (&[WIN], None),
-        "spread" => (&[WIN], Some((0x44, false))), // Win+D
+    const SHIFT_KEY: (u16, bool) = (VK_LSHIFT, false);
+    let (mods, key): (&[(u16, bool)], Option<(u16, bool)>) = match action {
+        "taskview" => (&[WIN], Some((VK_TAB, false))),
+        "switch" => (&[ALT], Some((VK_TAB, false))),
+        "desktop-right" => (&[CTRL, WIN], Some((0x27, true))),
+        "desktop-left" => (&[CTRL, WIN], Some((0x25, true))),
+        "start" => (&[WIN], None),
+        "desktop" => (&[WIN], Some((0x44, false))), // Win+D
+        "snap-left" => (&[WIN], Some((0x25, true))),
+        "snap-right" => (&[WIN], Some((0x27, true))),
+        "maximize" => (&[WIN], Some((0x26, true))),
+        "minimize" => (&[WIN], Some((0x28, true))),
+        "close" => (&[ALT], Some((0x73, false))), // Alt+F4
+        "screenshot" => (&[WIN, SHIFT_KEY], Some((0x53, false))), // Win+Shift+S
         _ => return vec![],
     };
     let mut s: Vec<Stroke> = mods.iter().map(|&(v, e)| (v, e, true)).collect();
@@ -446,11 +645,19 @@ pub fn start(rect: std::sync::Arc<std::sync::Mutex<Rect>>) -> std::sync::mpsc::S
                 let wait = repeat.due().map(|d| (d - now()).max(0.0)).unwrap_or(3600.0);
                 match rx.recv_timeout(Duration::from_secs_f64(wait)) {
                     Ok(Command::Event(device, e)) => {
+                        let prefs = crate::prefs::get();
+                        let t = devices.entry(device).or_default();
+                        t.keys.map = KeyMap::from_prefs(&prefs);
+                        let mode = PointerMode::from_prefs(&prefs);
+                        if t.mode != mode {
+                            t.release().into_iter().for_each(post); // nothing held across a change of mode
+                            t.mode = mode;
+                        }
                         match &e {
                             InputEvent::Key { hid_usage, down, .. } if is_modifier_usage(*hid_usage) => {
                                 let _ = (hid_usage, down);
                             }
-                            InputEvent::Key { hid_usage, down, modifiers } => match (*down && repeats(*hid_usage, *modifiers), virtual_key(*hid_usage)) {
+                            InputEvent::Key { hid_usage, down, modifiers } => match (*down && repeats(*hid_usage, *modifiers), mapped_key(*hid_usage, KeyMap::from_prefs(&prefs))) {
                                 (true, Some((vk, ext))) => repeat.press((vk, ext, true), device, now()),
                                 _ => repeat.stop(),
                             },
@@ -464,7 +671,7 @@ pub fn start(rect: std::sync::Arc<std::sync::Mutex<Rect>>) -> std::sync::mpsc::S
                     }
                     Ok(Command::Gesture(name)) => {
                         repeat.stop();
-                        post(Action::Keys(gesture_strokes(&name)));
+                        post(Action::Keys(gesture_strokes_with(&name, &crate::prefs::get().gestures)));
                     }
                     Ok(Command::Heard(device)) => repeat.heard(device, now()),
                     Ok(Command::Left(device)) => {
@@ -491,6 +698,58 @@ pub fn start(rect: std::sync::Arc<std::sync::Mutex<Rect>>) -> std::sync::mpsc::S
         })
         .expect("input thread");
     tx
+}
+
+/// A finger or pen on the screen, through Windows' synthetic pointer devices (one of each, made
+/// the first time they're needed).
+#[cfg(windows)]
+fn contact(pen: bool, x: i32, y: i32, phase: Phase) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::Controls::*;
+    use windows::Win32::UI::Input::Pointer::*;
+    use windows::Win32::UI::WindowsAndMessaging::{PEN_MASK_PRESSURE, PT_PEN, PT_TOUCH, TOUCH_MASK_CONTACTAREA};
+    static DEVICES: std::sync::Mutex<[isize; 2]> = std::sync::Mutex::new([0, 0]);
+    let mut d = DEVICES.lock().unwrap();
+    let slot = pen as usize;
+    if d[slot] == 0 {
+        let made = unsafe { CreateSyntheticPointerDevice(if pen { PT_PEN } else { PT_TOUCH }, 1, POINTER_FEEDBACK_DEFAULT) };
+        match made {
+            Ok(h) => d[slot] = h.0 as isize,
+            Err(e) => {
+                crate::warn!("Windows couldn't make a {} device ({e}); taps stay mouse clicks.", if pen { "pen" } else { "touch" });
+                return;
+            }
+        }
+    }
+    let flags = match phase {
+        Phase::Down => POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+        Phase::Move => POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+        Phase::Up => POINTER_FLAG_UP,
+        Phase::Hover => POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE,
+    };
+    let info = POINTER_INFO {
+        pointerType: if pen { PT_PEN } else { PT_TOUCH },
+        pointerId: 0,
+        pointerFlags: flags,
+        ptPixelLocation: POINT { x, y },
+        ..Default::default()
+    };
+    let one = if pen {
+        POINTER_TYPE_INFO {
+            r#type: PT_PEN,
+            Anonymous: POINTER_TYPE_INFO_0 { penInfo: POINTER_PEN_INFO { pointerInfo: info, penMask: PEN_MASK_PRESSURE, pressure: if matches!(phase, Phase::Down | Phase::Move) { 512 } else { 0 }, ..Default::default() } },
+        }
+    } else {
+        let r = windows::Win32::Foundation::RECT { left: x - 2, top: y - 2, right: x + 2, bottom: y + 2 };
+        POINTER_TYPE_INFO {
+            r#type: PT_TOUCH,
+            Anonymous: POINTER_TYPE_INFO_0 { touchInfo: POINTER_TOUCH_INFO { pointerInfo: info, touchMask: TOUCH_MASK_CONTACTAREA, rcContact: r, ..Default::default() } },
+        }
+    };
+    let device = HSYNTHETICPOINTERDEVICE(d[slot] as *mut _);
+    if let Err(e) = unsafe { InjectSyntheticPointerInput(device, &[one]) } {
+        crate::warn!("Windows didn't take the {} input: {e}.", if pen { "pen" } else { "touch" });
+    }
 }
 
 #[cfg(windows)]
@@ -537,14 +796,21 @@ fn post(action: Action) {
             Action::Keys(strokes) => strokes
                 .into_iter()
                 .map(|(vk, ext, down)| {
-                    let scan = MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16;
                     let mut f = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
                     if ext {
                         f |= KEYEVENTF_EXTENDEDKEY;
                     }
-                    key(vk, scan, f)
+                    match us_scan_code(vk) {
+                        // A typing key by where it is: Windows' layout decides what it types.
+                        Some(scan) => key(0, scan, f | KEYEVENTF_SCANCODE),
+                        None => key(vk, MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16, f),
+                    }
                 })
                 .collect(),
+            Action::Contact { pen, x, y, phase } => {
+                contact(pen, x, y, phase);
+                vec![]
+            }
             Action::Unicode(units) => units
                 .into_iter()
                 .flat_map(|u| [key(0, u, KEYEVENTF_UNICODE), key(0, u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
@@ -685,4 +951,54 @@ mod tests {
             Action::Unicode(vec![0xD83D, 0xDE00]),
         ]);
     }
+
+    #[test]
+    fn command_can_be_the_windows_key_and_space_can_search() {
+        let mut k = Keys { map: KeyMap { command_win: true, space: SpaceAction::Search }, ..Default::default() };
+        assert_eq!(k.key(0x06, true, COMMAND), vec![(VK_LWIN, true, true), (0x43, false, true)], "⌘C is Win+C");
+        assert_eq!(k.key(0x06, false, COMMAND), vec![(0x43, false, false), (VK_LWIN, true, false)], "and lets go");
+        assert_eq!(k.key(0x2C, true, COMMAND), vec![(VK_LWIN, true, true), (0x53, false, true), (0x53, false, false), (VK_LWIN, true, false)], "⌘Space is Win+S");
+        let mut plain = Keys { map: KeyMap { command_win: false, space: SpaceAction::Keys }, ..Default::default() };
+        assert_eq!(plain.key(0x2C, true, COMMAND), vec![(VK_LCONTROL, false, true), (0x20, false, true)], "⌘Space as plain keys: Ctrl+Space");
+    }
+
+    #[test]
+    fn typing_keys_go_by_position() {
+        assert_eq!(us_scan_code(0x59), Some(0x15), "Y on a US keyboard");
+        assert_eq!(us_scan_code(0x5A), Some(0x2C), "Z");
+        assert_eq!(us_scan_code(0x31), Some(0x02));
+        assert_eq!(us_scan_code(0x30), Some(0x0B));
+        assert_eq!(us_scan_code(VK_LCONTROL), None, "modifiers go by meaning");
+        assert_eq!(us_scan_code(0x26), None, "arrows too");
+    }
+
+    #[test]
+    fn touch_and_pen_modes() {
+        const R: Rect = Rect { left: 0, top: 0, width: 1001, height: 1001 };
+        let p = |a: PointerAction| InputEvent::Pointer { action: a, x: 0.5, y: 0.25 };
+        let mut t = Translator { mode: PointerMode::Touch, ..Default::default() };
+        assert_eq!(t.translate(&p(PointerAction::Move), R), vec![Action::MoveTo(500, 250)], "a finger has no hover");
+        assert_eq!(t.translate(&p(PointerAction::LeftDown), R), vec![Action::Contact { pen: false, x: 500, y: 250, phase: Phase::Down }]);
+        assert_eq!(t.translate(&p(PointerAction::Move), R), vec![Action::Contact { pen: false, x: 500, y: 250, phase: Phase::Move }]);
+        assert_eq!(t.release(), vec![Action::Contact { pen: false, x: 0, y: 0, phase: Phase::Up }], "a device leaving lifts the finger");
+        assert_eq!(t.translate(&p(PointerAction::RightDown), R)[1], Action::Button { right: true, down: true }, "right clicks stay the mouse's");
+        let mut pen = Translator { mode: PointerMode::Pen, ..Default::default() };
+        assert_eq!(pen.translate(&p(PointerAction::Move), R), vec![Action::Contact { pen: true, x: 500, y: 250, phase: Phase::Hover }], "a pen hovers");
+        pen.translate(&p(PointerAction::LeftDown), R);
+        assert_eq!(pen.translate(&p(PointerAction::LeftUp), R), vec![Action::Contact { pen: true, x: 500, y: 250, phase: Phase::Up }]);
+    }
+
+    #[test]
+    fn gestures_follow_settings() {
+        let mut chosen = std::collections::BTreeMap::new();
+        assert_eq!(gesture_strokes_with("pinch", &chosen), gesture_strokes("pinch"), "unchanged: the default");
+        chosen.insert("pinch".to_string(), "screenshot".to_string());
+        assert_eq!(gesture_strokes_with("pinch", &chosen), vec![(VK_LWIN, true, true), (VK_LSHIFT, false, true), (0x53, false, true), (0x53, false, false), (VK_LSHIFT, false, false), (VK_LWIN, true, false)]);
+        chosen.insert("pinch".to_string(), "none".to_string());
+        assert!(gesture_strokes_with("pinch", &chosen).is_empty());
+        for (a, _) in GESTURE_ACTIONS {
+            assert!(*a == "none" || !action_strokes(a).is_empty(), "{a} does something");
+        }
+    }
+
 }

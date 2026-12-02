@@ -16,21 +16,63 @@ Usage: SillHost [options]
   --forget-devices    unpair every iPad and iPhone, then exit
   --check             test screen capture and the video encoder, then exit
   --about             show Maddie's note, then exit
+  --settings          show Sill's settings, then exit
   --no-update-check   never look for updates
   --help              this text";
 
+/// Sill was started on its own (double-clicked, from Start, at sign-in), not from a command line:
+/// its console window was let go, and the icon by the clock is the way in.
+static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    hide_console(&args);
+    // Already running (opened again from Start): that copy shows its pairing window, and this one
+    // goes before touching the log.
+    if let Ok(o) = options(args.clone()) {
+        if o.updated_from.is_none() && !o.check && !o.about && !o.settings && !o.forget && sill_windows::tray::signal_running(o.port) {
+            println!("Sill is already running; its pairing window is showing.");
+            return;
+        }
+    }
     log::init();
     if let Err(e) = run(args) {
         warn!("\nSill couldn't start: {e}");
-        pause_before_exit();
+        pause_before_exit(&e);
         std::process::exit(1);
     }
 }
 
-/// When someone double-clicked the program, keep its window open long enough to read why it stopped.
-fn pause_before_exit() {
+/// A console made just for Sill (not a command line someone typed in) is let go, so no black
+/// window sits there; the options that print something keep it.
+fn hide_console(args: &[String]) {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+        let prints = args.iter().any(|a| matches!(a.as_str(), "--help" | "-h" | "--check" | "--forget-devices"));
+        let mut list = [0u32; 4];
+        let alone = GetConsoleProcessList(&mut list) == 1;
+        if alone && !prints {
+            let _ = FreeConsole();
+            HEADLESS.store(true, Ordering::SeqCst);
+        }
+    }
+    let _ = args;
+}
+
+/// Why Sill stopped, where the person can read it: a window when there's no console.
+fn pause_before_exit(e: &str) {
+    if HEADLESS.load(Ordering::SeqCst) {
+        sill_windows::notice::show(sill_windows::notice::Notice {
+            title: "Sill for Windows".into(),
+            heading: Some("Sill couldn't start".into()),
+            paragraphs: vec![e.to_string(), "The help page at sillforwindows.tanookistudios.com/help.html covers the usual reasons.".into()],
+            signature: false,
+            footer: None,
+            buttons: vec!["OK".into()],
+        });
+        return;
+    }
     #[cfg(windows)]
     {
         eprintln!("Press Enter to close this window.");
@@ -46,12 +88,13 @@ struct Options {
     forget: bool,
     check: bool,
     about: bool,
+    settings: bool,
     update_check: bool,
     updated_from: Option<String>,
 }
 
 fn options(args: Vec<String>) -> Result<Options, String> {
-    let mut o = Options { port: 7455, bitrate_mbps: None, max_side: 2560, name: None, forget: false, check: false, about: false, update_check: true, updated_from: None };
+    let mut o = Options { port: 7455, bitrate_mbps: None, max_side: 2560, name: None, forget: false, check: false, about: false, settings: false, update_check: true, updated_from: None };
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         let mut value = |what: &str| it.next().ok_or(format!("{a} needs {what}"));
@@ -63,6 +106,7 @@ fn options(args: Vec<String>) -> Result<Options, String> {
             "--forget-devices" => o.forget = true,
             "--check" => o.check = true,
             "--about" => o.about = true,
+            "--settings" => o.settings = true,
             "--no-update-check" => o.update_check = false,
             "--updated-from" => o.updated_from = Some(protocol::safe_label(&value("a version")?, 16)),
             "--help" | "-h" => {
@@ -86,13 +130,22 @@ fn run(args: Vec<String>) -> Result<(), String> {
         sill_windows::support::show_note();
         return Ok(());
     }
-    // The copy an update replaced, and a moment for it to let go of the network port.
+    if o.settings {
+        sill_windows::settings::show();
+        return Ok(());
+    }
+    // The copy an update replaced: wait for it to quit and let go of the network port.
     if let Some(from) = &o.updated_from {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while sill_windows::tray::running(o.port) && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
         if let Ok(exe) = std::env::current_exe() {
             let _ = std::fs::remove_file(exe.with_file_name("SillHost.old.exe"));
         }
         say!("Updated from {from} to {}.", env!("CARGO_PKG_VERSION"));
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        sill_windows::update::whats_new(from);
     }
     let trust = identity::Trust::load()?;
     if o.forget {
@@ -155,6 +208,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
     };
     let host = Arc::new(server::Host::new(identity, trust, name.clone(), launch_id, hub.clone(), input, window.clone(), o.port)?);
     sill_windows::catalog::start(host.clone());
+    sill_windows::tray::start(sill_windows::tray::Ctx { host: host.clone(), args: args.clone() });
     if o.update_check {
         sill_windows::update::start(hub.clone(), args);
     }
@@ -281,50 +335,15 @@ fn print_qr(text: &str) {
 /// Proves the picture works before any iPad is involved: one keyframe from the real capture and
 /// encoder, then a second on request (what a device joining a still screen depends on).
 fn check_picture(hub: &server::Hub) -> bool {
-    use std::time::{Duration, Instant};
-    let wait_for = |count: u64, limit: u64| {
-        let end = Instant::now() + Duration::from_secs(limit);
-        while Instant::now() < end {
-            if hub.keyframes.load(Ordering::SeqCst) >= count {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        false
-    };
-    say!("Checking the screen capture and video encoder…");
-    let started = Instant::now();
-    hub.checking.store(true, Ordering::SeqCst);
-    hub.request_keyframe();
-    let first = wait_for(1, 8);
-    let took = started.elapsed().as_millis();
-    hub.request_keyframe();
-    let second = first && wait_for(2, 3);
-    hub.checking.store(false, Ordering::SeqCst);
-    match (first, second) {
-        (true, true) => say!("Picture check passed: first frame in {took} ms, and a fresh one on request."),
-        (true, false) => warn!("Picture check: video works, but the encoder ignored a request for a fresh frame. A device joining a still screen may wait up to 4 seconds for its picture."),
-        _ => warn!("Picture check FAILED: {}", hub.video_error.lock().unwrap().clone().unwrap_or_else(|| "nothing came out of the encoder in 8 seconds".into())),
-    }
-    first
+    video::check_picture(hub).0
 }
 
 /// Windows hides a PC from other devices on a network it calls Public, so say so plainly.
 fn network_warning() {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", "(Get-NetConnectionProfile).NetworkCategory"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        if let Ok(o) = out {
-            let text = String::from_utf8_lossy(&o.stdout);
-            say!("Network type: {}.", text.split_whitespace().collect::<Vec<_>>().join(", "));
-            if text.contains("Public") {
-                warn!("Windows calls this network Public, which can hide this PC from your iPad. To fix it, open Settings, Network & internet, choose Wi-Fi (or Ethernet), open this network's properties, and pick Private network.");
-            }
+    if let Some(text) = sill_windows::net::network_category() {
+        say!("Network type: {text}.");
+        if text.contains("Public") {
+            warn!("Windows calls this network Public, which can hide this PC from your iPad. To fix it, click Sill's icon by the clock and choose Make this network Private.");
         }
     }
 }

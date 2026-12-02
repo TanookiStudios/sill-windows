@@ -1,0 +1,52 @@
+name: Something isn't working
+description: Tell us what went wrong, and attach your log so it can be fixed.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time. Check the [help page](https://sillforwindows.tanookistudios.com/help.html) first: it covers the common problems.
+
+        The quickest way to fill this in is **Send my log** in Sill's menu (click Sill's icon by the clock). It opens this form with the details filled in and shows you the log file to attach.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead.
+      placeholder: I picked a window on my second screen and the iPad showed black.
+    validations:
+      required: true
+  - type: input
+    id: sill-windows
+    attributes:
+      label: Sill for Windows version
+      description: Shown in Sill's menu and at the top of Sill-log.txt.
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card
+      placeholder: NVIDIA RTX 5080
+  - type: input
+    id: device
+    attributes:
+      label: iPad or iPhone, and its Sill app version
+      placeholder: iPad Pro M4, Sill 1.2
+  - type: textarea
+    id: screens
+    attributes:
+      label: Your screens
+      description: How many, and whether any are sideways or in HDR.
+      placeholder: Two. The second one is vertical. The main one is HDR.
+  - type: textarea
+    id: log
+    attributes:
+      label: Sill-log.txt
+      description: Drag the file in here. It's in the folder SillHost.exe is in, and Send my log shows it to you. It never contains your pairing code.

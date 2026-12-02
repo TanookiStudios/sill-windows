@@ -517,3 +517,90 @@ async fn catalog_and_clipboard_on_windows() {
     // test window in front even when clicked, so the test passed with the old code too. Upgrade when a
     // runner can (or a person confirms it on a real PC).
 }
+
+/// Settings that live on the PC, on real Windows: taps as touch, keys by where they are on the
+/// keyboard (a German layout types z for the key a US keyboard calls Y), the icon by the clock, and
+/// a second copy deferring to the first.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn layouts_touch_and_tray_on_windows() {
+    if std::env::var_os("SILL_E2E_INPUT").is_none() {
+        return;
+    }
+    let dir = scratch();
+    let (home, code_file, port) = (dir.join("home"), dir.join("code.txt"), 17_000 + (std::process::id() % 1000) as u16);
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("prefs.json"), r#"{"touch_mode":"touch"}"#).unwrap();
+    let _host = start(&home, port, &code_file);
+    let device = Device::new();
+    let (_, pc_key) = device.dial(port, b"sill-pair/1").await.unwrap();
+    let key = code_key(&std::fs::read_to_string(&code_file).unwrap(), &pc_key);
+    let k = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key);
+    let proof = ring::hmac::sign(&k, &[b"sill-pair-v1 device\0".as_slice(), &device.fp, &pc_key].concat()).as_ref().to_vec();
+    let mut paired = false;
+    for _ in 0..20 {
+        let (mut s, _) = device.dial(port, b"sill-pair/1").await.unwrap();
+        if pair_request(&mut s, "code", &proof).await.ok {
+            paired = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(paired, "paired");
+
+    // The icon by the clock: its window is there.
+    let title: Vec<u16> = format!("Sill for Windows {port}").encode_utf16().chain([0]).collect();
+    let tray = unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(windows::core::w!("SillTray"), windows::core::PCWSTR(title.as_ptr())) };
+    assert!(tray.is_ok_and(|h| !h.0.is_null()), "the tray icon's window exists");
+    // A second copy on the same port hands over to this one and quits.
+    let second = Command::new(env!("CARGO_BIN_EXE_SillHost"))
+        .args(["--port", &port.to_string(), "--no-update-check"])
+        .env("SILL_HOME", &home)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&second.stdout);
+    assert!(said.contains("already running"), "the second copy deferred: {said}");
+
+    let probe = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/windows_probe.ps1");
+    let mut window = Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&probe).arg("-Dir").arg(&dir).arg("-German")
+        .spawn().unwrap();
+    let place = dir.join("where.json");
+    let end = Instant::now() + Duration::from_secs(30);
+    while !place.exists() && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let w: serde_json::Value = serde_json::from_slice(&std::fs::read(&place).expect("the probe window opened")).unwrap();
+    let n = |k: &str| w[k].as_f64().unwrap();
+    let (sw, sh) = (n("screenW"), n("screenH"));
+    let (mut s, _) = device.dial(port, b"sill/1").await.unwrap();
+    let send = |json: serde_json::Value| p::message(kind::INPUT, p::now(), false, &serde_json::to_vec(&json).unwrap());
+    let pointer = |action: &str, x: f64, y: f64| send(serde_json::json!({"pointer": {"_0": action, "x": x / sw, "y": y / sh}}));
+    let key_event = |usage: u16, down: bool| send(serde_json::json!({"key": {"hidUsage": usage, "down": down, "modifiers": 0}}));
+    let (px, py, tx, ty) = (n("panelX"), n("panelY"), n("textX"), n("textY"));
+    let go = [
+        // A tap, as touch, on the panel and then on the text box.
+        pointer("leftDown", px, py), pointer("leftUp", px, py),
+        pointer("leftDown", tx, ty), pointer("leftUp", tx, ty),
+        // The key a US keyboard calls Y, on a German layout.
+        key_event(0x1C, true), key_event(0x1C, false),
+    ];
+    for m in go {
+        s.write_all(&m).await.unwrap();
+        s.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let events = std::fs::read_to_string(dir.join("events.txt")).unwrap_or_default();
+    let _ = window.kill();
+    let lines: Vec<&str> = events.trim_start_matches('\u{feff}').lines().collect();
+    println!("the window saw: {lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("down Left")), "the touch tap reached the panel");
+    let last_text = lines.iter().rev().find_map(|l| l.strip_prefix("text ")).expect("something was typed");
+    use base64::Engine;
+    let typed = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(last_text).unwrap()).unwrap();
+    assert_eq!(typed, "z", "the key where a US keyboard has Y types z on a German layout");
+}
+

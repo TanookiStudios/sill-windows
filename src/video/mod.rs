@@ -88,6 +88,52 @@ pub fn check_capture() {
     windows::check_capture();
 }
 
+/// Runs the picture for a moment (whether or not a device is connected) and says, in plain words,
+/// whether frames come out of the encoder: (passed, the words).
+pub fn check_picture(hub: &Hub) -> (bool, String) {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    let base = hub.keyframes.load(Ordering::SeqCst);
+    let wait_for = |count: u64, limit: u64| {
+        let end = Instant::now() + Duration::from_secs(limit);
+        while Instant::now() < end {
+            if hub.keyframes.load(Ordering::SeqCst) >= base + count {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    };
+    crate::say!("Checking the screen capture and video encoder…");
+    let started = Instant::now();
+    hub.checking.store(true, Ordering::SeqCst);
+    hub.request_keyframe();
+    let first = wait_for(1, 8);
+    let took = started.elapsed().as_millis();
+    hub.request_keyframe();
+    let second = first && wait_for(2, 3);
+    hub.checking.store(false, Ordering::SeqCst);
+    let t = crate::i18n::t;
+    let (ok, words, log) = match (first, second) {
+        (true, true) => (true, format!("{} {took} ms.", t("The picture works: this PC captured its screen and made the video. The first frame took")), format!("Picture check passed: first frame in {took} ms, and a fresh one on request.")),
+        (true, false) => (true, t("The picture works, but the video encoder was slow to send a fresh frame, so a device may wait a few seconds for its picture."), "Picture check: video works, but the encoder ignored a request for a fresh frame. A device joining a still screen may wait up to 4 seconds for its picture.".to_string()),
+        _ => {
+            let why = hub.video_error.lock().unwrap().clone().unwrap_or_else(|| "nothing came out of the encoder in 8 seconds".into());
+            (false, format!("{} {why}.", t("The picture doesn't work yet:")), format!("Picture check FAILED: {why}"))
+        }
+    };
+    if ok { crate::say!("{log}") } else { crate::warn!("{log}") }
+    (ok, words)
+}
+
+/// The graphics chip's name, for bug reports.
+pub fn gpu_name() -> Option<String> {
+    #[cfg(windows)]
+    return windows::gpu_name();
+    #[allow(unreachable_code)]
+    None
+}
+
 /// Starts the capture and encoder thread. `rect` is kept up to date with the captured monitor's
 /// place on the virtual desktop, for the input mapping.
 pub fn start(hub: Arc<Hub>, settings: Settings, rect: Arc<Mutex<crate::input::Rect>>) {

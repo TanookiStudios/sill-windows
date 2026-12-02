@@ -52,6 +52,9 @@ struct Client {
     audio_epoch: Option<u16>,
     /// The rate its panel wants.
     fps: i64,
+    /// Its paired name and key, for the devices list.
+    name: String,
+    fp: [u8; 32],
     /// It asked for the menus (a kind 27 without an id).
     menus: bool,
 }
@@ -109,6 +112,12 @@ impl Settings {
     }
 }
 
+/// What the tray is told about.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HubEvent {
+    Connected(String),
+}
+
 /// Where frames meet the connected devices.
 #[derive(Default)]
 pub struct Hub {
@@ -148,6 +157,10 @@ pub struct Hub {
     pub audio_note: Mutex<Option<String>>,
     /// The menus the devices see (menus.rs).
     pub menus: Mutex<crate::menus::State>,
+    /// Where the tray hears of connections (tray.rs).
+    pub events: Mutex<Option<std::sync::mpsc::Sender<HubEvent>>>,
+    /// Windows calls the network Public, which hides this PC from devices.
+    pub network_public: std::sync::atomic::AtomicBool,
     cursor: Mutex<Option<Arc<Vec<u8>>>>,
     last_pointer: Mutex<Option<Option<(f64, f64)>>>,
 }
@@ -240,9 +253,12 @@ impl Hub {
         self.keyframe_wanted.swap(false, Ordering::SeqCst)
     }
 
-    fn register(&self, tx: mpsc::UnboundedSender<Out>, in_flight: Arc<AtomicUsize>) -> u64 {
+    fn register(&self, tx: mpsc::UnboundedSender<Out>, in_flight: Arc<AtomicUsize>, name: String, fp: [u8; 32]) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        self.clients.lock().unwrap().insert(id, Client { tx, in_flight, needs_keyframe: true, clipboard: false, inputs: 0, moved_at: 0.0, audio: false, audio_epoch: None, fps: 60, menus: false });
+        self.clients.lock().unwrap().insert(id, Client { tx, in_flight, needs_keyframe: true, clipboard: false, inputs: 0, moved_at: 0.0, audio: false, audio_epoch: None, fps: 60, menus: false, name: name.clone(), fp });
+        if let Some(tx) = self.events.lock().unwrap().as_ref() {
+            let _ = tx.send(HubEvent::Connected(name));
+        }
         self.request_keyframe();
         id
     }
@@ -297,6 +313,31 @@ impl Hub {
         for (id, c) in self.clients.lock().unwrap().iter() {
             if c.clipboard && Some(*id) != except {
                 let _ = c.tx.send(Out { data: m.clone(), frame: false });
+            }
+        }
+    }
+
+    /// Who's connected: (session, paired name, key).
+    pub fn connected(&self) -> Vec<(u64, String, [u8; 32])> {
+        let mut v: Vec<_> = self.clients.lock().unwrap().iter().map(|(id, c)| (*id, c.name.clone(), c.fp)).collect();
+        v.sort_by_key(|c| c.0);
+        v
+    }
+
+    /// Ends one session: the device is told why (and not to reconnect), then its connection closes.
+    pub fn disconnect(&self, id: u64, message: &str) {
+        let bye = p::json_message(kind::GOODBYE, &p::Goodbye { reason: "disconnected".into(), message: Some(message.into()), reconnect: Some(false) });
+        if let Some(c) = self.clients.lock().unwrap().remove(&id) {
+            let _ = c.tx.send(Out { data: Arc::new(bye), frame: false });
+            // Dropping `c` drops its sender: the writer sends the goodbye, then ends the session.
+        }
+    }
+
+    /// Every session of one paired device.
+    pub fn disconnect_device(&self, fp: &[u8; 32], message: &str) {
+        for (id, _, f) in self.connected() {
+            if &f == fp {
+                self.disconnect(id, message);
             }
         }
     }
@@ -674,7 +715,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(host: Arc<H
     if let Some(cursor) = host.hub.cursor.lock().unwrap().clone() {
         let _ = tx.send(Out { data: cursor, frame: false });
     }
-    let id = host.hub.register(tx, in_flight.clone());
+    let id = host.hub.register(tx, in_flight.clone(), name.clone(), fp);
     crate::say!("{name} connected from {source}.");
     crate::support::note_session();
     let mut writing = tokio::spawn(write_loop(writer, rx, in_flight));
@@ -902,6 +943,29 @@ async fn write_loop<W: AsyncWrite + Unpin>(mut w: W, mut rx: mpsc::UnboundedRece
 /// Every session gets goodbye "quit" (the device then shows that this PC quit, rather than a
 /// network failure), with a moment for it to go out.
 pub async fn goodbye_all(hub: &Hub) {
-    hub.send_all(p::json_message(kind::GOODBYE, &p::Goodbye { reason: "quit".into() }));
+    hub.send_all(p::json_message(kind::GOODBYE, &p::Goodbye { reason: "quit".into(), message: None, reconnect: None }));
     tokio::time::sleep(Duration::from_millis(300)).await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disconnected_device_hears_why_then_the_session_ends() {
+        let hub = Hub::default();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (events, heard) = std::sync::mpsc::channel();
+        *hub.events.lock().unwrap() = Some(events);
+        let id = hub.register(tx, Arc::new(AtomicUsize::new(0)), "Maddie's iPad".into(), [7; 32]);
+        assert_eq!(heard.try_recv(), Ok(HubEvent::Connected("Maddie's iPad".into())), "the tray hears of it");
+        assert_eq!(hub.connected(), vec![(id, "Maddie's iPad".to_string(), [7; 32])]);
+        hub.disconnect_device(&[7; 32], "This PC disconnected you.");
+        let bye = rx.try_recv().expect("a goodbye");
+        let v: serde_json::Value = serde_json::from_slice(&bye.data[HEADER_LEN..]).unwrap();
+        assert_eq!((bye.data[0], v["reconnect"].clone(), v["message"].clone()), (kind::GOODBYE, false.into(), "This PC disconnected you.".into()));
+        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)), "then the writer's channel closes, which ends the session");
+        assert_eq!(hub.client_count(), 0);
+    }
+}
+

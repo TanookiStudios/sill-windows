@@ -520,6 +520,24 @@ unsafe fn texture(device: &ID3D11Device, w: u32, h: u32, format: DXGI_FORMAT, bi
     t.ok_or_else(|| "couldn't make a video surface".to_string())
 }
 
+/// The first real graphics chip's name.
+pub fn gpu_name() -> Option<String> {
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let mut a = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(a) {
+            if let Ok(d) = adapter.GetDesc1() {
+                let name = String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string();
+                if !name.contains("Microsoft Basic") {
+                    return Some(name);
+                }
+            }
+            a += 1;
+        }
+        None
+    }
+}
+
 /// The monitor holding `point`, else the one whose top-left corner is the desktop's origin:
 /// Windows' main display.
 unsafe fn find_output(point: Option<(i32, i32)>) -> Result<(IDXGIAdapter1, IDXGIOutput, DXGI_OUTPUT_DESC)> {

@@ -35,6 +35,62 @@ pub fn addresses() -> Vec<MacAddress> {
     list
 }
 
+/// Whether Windows calls the current network Public (which hides this PC from devices). None:
+/// couldn't tell.
+pub fn network_is_public() -> Option<bool> {
+    network_category().map(|c| c.contains("Public"))
+}
+
+/// Windows' word for each connected network ("Private", "Public", "DomainAuthenticated").
+pub fn network_category() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let o = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "(Get-NetConnectionProfile).NetworkCategory"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        return Some(String::from_utf8_lossy(&o.stdout).split_whitespace().collect::<Vec<_>>().join(", "));
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// Makes the connected Public networks Private, with Windows' permission (it asks).
+pub fn make_private() -> Result<(), String> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::{w, HSTRING};
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+        use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+        use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+        let params = HSTRING::from("-NoProfile -WindowStyle Hidden -Command \"Get-NetConnectionProfile | Where-Object NetworkCategory -eq 'Public' | Set-NetConnectionProfile -NetworkCategory Private\"");
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS,
+            lpVerb: w!("runas"),
+            lpFile: w!("powershell.exe"),
+            lpParameters: windows::core::PCWSTR(params.as_ptr()),
+            nShow: SW_HIDE.0,
+            ..Default::default()
+        };
+        ShellExecuteExW(&mut info).map_err(|_| "Windows' permission was declined".to_string())?;
+        if WaitForSingleObject(info.hProcess, 60_000) != WAIT_OBJECT_0 {
+            let _ = CloseHandle(info.hProcess);
+            return Err("Windows took too long".into());
+        }
+        let mut code = 1u32;
+        let _ = GetExitCodeProcess(info.hProcess, &mut code);
+        let _ = CloseHandle(info.hProcess);
+        return if code == 0 { Ok(()) } else { Err(format!("Windows said no (code {code})")) };
+    }
+    #[allow(unreachable_code)]
+    Err("only on Windows".into())
+}
+
 #[cfg(windows)]
 mod platform {
     use windows::Win32::Foundation::ERROR_BUFFER_OVERFLOW;

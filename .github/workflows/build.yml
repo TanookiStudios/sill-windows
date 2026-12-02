@@ -128,6 +128,10 @@ jobs:
           $env:SILL_HOME = "$env:RUNNER_TEMP\about"
           $p = Start-Process target\release\SillHost.exe -ArgumentList '--about' -PassThru
           Snap 'About Maddie' 'about-maddie' 15 $p 'target\release'; Stop-Process $p
+          # 1b. The settings window.
+          $env:SILL_HOME = "$env:RUNNER_TEMP\settings"
+          $p = Start-Process target\release\SillHost.exe -ArgumentList '--settings' -PassThru
+          Snap 'Sill for Windows settings' 'settings' 15 $p 'target\release'; Stop-Process $p
           # 2. The ask, as Sill starts after five sessions.
           $env:SILL_HOME = "$env:RUNNER_TEMP\ask"; New-Item -ItemType Directory -Force $env:SILL_HOME | Out-Null
           '{"sessions":5,"ask_after":0,"never_ask":false}' | Set-Content "$env:SILL_HOME\prefs.json"

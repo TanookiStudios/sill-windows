@@ -225,6 +225,24 @@ impl Trust {
         std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
     }
 
+    /// The paired devices: (key, name), oldest first.
+    pub fn list(&self) -> Vec<([u8; 32], String)> {
+        use base64::Engine;
+        let decode = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s).ok().and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok());
+        self.0.read().unwrap().iter().filter_map(|d| decode(&d.fingerprint).map(|f| (f, d.name.clone()))).collect()
+    }
+
+    /// Forgets one device and saves the list at once.
+    pub fn remove(&self, fp: &[u8]) -> Result<(), String> {
+        let mut list = self.0.write().unwrap();
+        let fp = b64u(fp);
+        list.retain(|d| d.fingerprint != fp);
+        let path = Self::path();
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&*list).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    }
+
     /// Forgets every paired device.
     pub fn clear(&self) -> Result<(), String> {
         self.0.write().unwrap().clear();
@@ -276,4 +294,24 @@ fn seal(plain: &[u8]) -> Option<Vec<u8>> {
 #[cfg(not(windows))]
 fn unseal(sealed: &[u8]) -> Option<Vec<u8>> {
     Some(sealed.to_vec())
+}
+
+#[cfg(test)]
+mod trust_tests {
+    use super::*;
+
+    #[test]
+    fn one_device_can_be_unpaired() {
+        let dir = std::env::temp_dir().join(format!("sill-trust-{}", std::process::id()));
+        std::env::set_var("SILL_HOME", &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let t = Trust::load().unwrap();
+        t.add(&[1; 32], "iPad".into(), None).unwrap();
+        t.add(&[2; 32], "iPhone".into(), None).unwrap();
+        assert_eq!(t.list(), vec![([1; 32], "iPad".to_string()), ([2; 32], "iPhone".to_string())]);
+        t.remove(&[1; 32]).unwrap();
+        assert!(!t.contains(&[1; 32]) && t.contains(&[2; 32]));
+        assert_eq!(Trust::load().unwrap().count(), 1, "saved");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

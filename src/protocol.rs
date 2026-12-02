@@ -233,6 +233,12 @@ impl PairResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Goodbye {
     pub reason: String,
+    /// Words a device shows for a reason it doesn't know (Remote.swift).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Whether the device should try again by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reconnect: Option<bool>,
 }
 
 // ---- Device → host -------------------------------------------------------------------------

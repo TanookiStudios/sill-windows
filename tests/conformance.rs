@@ -133,7 +133,7 @@ fn host_messages_match_swift() {
     assert_json_message("pairresult_shown.bin", &json(kind::PAIR_RESULT, &p::PairResult::refused("shown")));
     assert_json_message("pairresult_code.bin", &json(kind::PAIR_RESULT, &p::PairResult { tries_left: Some(3), ..p::PairResult::refused("code") }));
     assert_json_message("pairresult_busy.bin", &json(kind::PAIR_RESULT, &p::PairResult { retry_after: Some(1.5), ..p::PairResult::refused("busy") }));
-    assert_json_message("goodbye_quit.bin", &json(kind::GOODBYE, &p::Goodbye { reason: "quit".into() }));
+    assert_json_message("goodbye_quit.bin", &json(kind::GOODBYE, &p::Goodbye { reason: "quit".into(), message: None, reconnect: None }));
 }
 
 fn decode<T: serde::de::DeserializeOwned>(name: &str, want_kind: u8) -> T {
@@ -235,7 +235,7 @@ fn write_rust_fixtures() {
     w("pong.bin", p::message(kind::PONG, TS, false, &99.25f64.to_bits().to_be_bytes()));
     w("windowlist.bin", json(kind::WINDOW_LIST, &window_list()));
     w("hostsettings.bin", json(kind::HOST_SETTINGS, &settings()));
-    w("goodbye.bin", json(kind::GOODBYE, &p::Goodbye { reason: "quit".into() }));
+    w("goodbye.bin", json(kind::GOODBYE, &p::Goodbye { reason: "quit".into(), message: None, reconnect: None }));
     w("pairresult_shown.bin", json(kind::PAIR_RESULT, &p::PairResult::refused("shown")));
     w("pairresult_code.bin", json(kind::PAIR_RESULT, &p::PairResult { tries_left: Some(3), ..p::PairResult::refused("code") }));
     w("pairresult_ok.bin", json(kind::PAIR_RESULT, &ok_result(&v)));
