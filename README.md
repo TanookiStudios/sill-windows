@@ -153,6 +153,13 @@ details filled in and shows you the log file to attach. Your pairing code is nev
 - **Clicks don't work in one window**: that window belongs to a program running as administrator,
   which Windows doesn't let other programs click into.
 
+## Thanks
+
+- **Noah Saffer**, for Sill, its open protocol and the iPad app this works with.
+- **The first person to test it on a real PC**, who found the second-monitor, HDR and sideways-screen bugs
+  and checked every fix. (Name added with their OK.)
+- Everyone who sends a bug report. Each one makes it better for the next person.
+
 ## What's not done yet
 
 - Menus of apps that draw their own instead of using Windows' classic menus.

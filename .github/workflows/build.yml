@@ -227,8 +227,8 @@ jobs:
           Copy-Item README.md dist\README.txt
           Copy-Item LICENSE dist\LICENSE.txt
           Copy-Item THIRD-PARTY-NOTICES.txt dist\THIRD-PARTY-NOTICES.txt
-          & dist-arm64\SillHost.exe --help | Select-Object -First 1
-          if ($LASTEXITCODE -ne 0) { throw 'the ARM build does not run' }
+          $help = & dist-arm64\SillHost.exe --help; $help | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw "the ARM build does not run (exit $LASTEXITCODE)" }
       - name: Build the ARM installer
         shell: pwsh
         run: |
