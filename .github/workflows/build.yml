@@ -37,6 +37,58 @@ jobs:
         env:
           SILL_HOME: ${{ runner.temp }}\check
         run: target\release\SillHost.exe --check
+      - name: A sideways screen, captured and turned upright
+        # A tester's portrait monitor streamed black: Windows announced one size and sent another.
+        # This turns the runner's screen 90°, captures it through the picture's own pass, checks the
+        # result is tall and not black, and keeps the image.
+        shell: pwsh
+        env:
+          SILL_HOME: ${{ runner.temp }}\sideways
+          SILL_SNAPSHOT: ${{ github.workspace }}\sideways.bmp
+        run: |
+          Add-Type @"
+          using System; using System.Runtime.InteropServices;
+          public static class Disp {
+            [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+            public struct DEVMODE {
+              [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string dmDeviceName;
+              public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra; public int dmFields;
+              public int dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+              public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+              [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string dmFormName;
+              public short dmLogPixels; public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+              public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+            }
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
+            public static int Turn(int o) {
+              var dm = new DEVMODE(); dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+              EnumDisplaySettings(null, -1, ref dm);
+              if ((dm.dmDisplayOrientation + o) % 2 == 1) { int t = dm.dmPelsWidth; dm.dmPelsWidth = dm.dmPelsHeight; dm.dmPelsHeight = t; }
+              dm.dmDisplayOrientation = o; dm.dmFields = 0x80 | 0x80000 | 0x100000;
+              return ChangeDisplaySettings(ref dm, 0);
+            }
+          }
+          "@
+          $r = [Disp]::Turn(1)
+          if ($r -ne 0) { throw "this runner's screen can't be turned sideways (ChangeDisplaySettings $r), so the sideways capture wasn't checked" }
+          Start-Sleep 2
+          $out = & target\release\SillHost.exe --check 2>&1 | Out-String
+          [Disp]::Turn(0) | Out-Null
+          $out
+          $line = ($out -split "`n" | Where-Object { $_ -match "Screen capture" }) -join " "
+          if ($line -notmatch "turned 90.*upright (\d+)\D(\d+), (\d+)% not black") { throw "the sideways capture didn't report an upright picture: $line" }
+          $w = [int]$Matches[1]; $h = [int]$Matches[2]; $lit = [int]$Matches[3]
+          if ($w -ge $h) { throw "the sideways screen came out wide ($w x $h), not tall" }
+          if ($lit -lt 50) { throw "the sideways screen came out mostly black ($lit% lit)" }
+          if (-not (Test-Path $env:SILL_SNAPSHOT)) { throw "no snapshot was saved" }
+          "Sideways screen: $w x $h upright, $lit% lit."
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sideways-capture
+          path: sideways.bmp
+          if-no-files-found: ignore
       - name: Pair window, photographed and its QR code scanned
         continue-on-error: true
         shell: pwsh

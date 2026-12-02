@@ -88,7 +88,9 @@ pub fn check_capture() {
     }
 }
 
-/// One desktop image from a plain Direct3D device, with none of the video parts.
+/// One desktop image from a plain Direct3D device, with none of the video parts, through the same
+/// pass the picture uses (turned upright, sized from the real image). With SILL_SNAPSHOT set to a
+/// file name, the upright image is saved there as a BMP.
 unsafe fn capture_one_image() -> Result<String> {
     let (adapter, output, _) = find_output(None)?;
     let mut device = None;
@@ -102,26 +104,93 @@ unsafe fn capture_one_image() -> Result<String> {
     let output1: IDXGIOutput1 = output.cast().map_err(err("this Windows can't capture the screen"))?;
     let duplication = output1.DuplicateOutput(&device).map_err(err("the capture wouldn't start"))?;
     let dd = duplication.GetDesc();
-    let copy = texture(&device, dd.ModeDesc.Width, dd.ModeDesc.Height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET)?;
+    let turn = rotation(dd.Rotation);
     let end = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < end {
+    let mut image = None;
+    while Instant::now() < end && image.is_none() {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         match duplication.AcquireNextFrame(100, &mut info, &mut resource) {
             Ok(()) => {
-                if let Some(r) = resource {
+                if let Some(r) = resource.filter(|_| info.LastPresentTime != 0) {
                     let t: ID3D11Texture2D = r.cast().map_err(err("desktop image"))?;
+                    let mut d = D3D11_TEXTURE2D_DESC::default();
+                    t.GetDesc(&mut d);
+                    // Kept past the release: the duplication's own image is only lent until then.
+                    let copy = texture(&device, d.Width, d.Height, d.Format, D3D11_BIND_SHADER_RESOURCE)?;
                     context.CopyResource(&copy, &t);
+                    image = Some(copy);
                 }
                 let _ = duplication.ReleaseFrame();
-                let name = adapter.GetDesc1().map(|d| String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string()).unwrap_or_default();
-                return Ok(format!("{}×{} from {name}", dd.ModeDesc.Width, dd.ModeDesc.Height));
             }
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
             Err(e) => return Err(format!("the capture stopped: {e}")),
         }
     }
-    Err("no image came in 3 seconds".into())
+    let image = image.ok_or("no image came in 3 seconds")?;
+    let mut d = D3D11_TEXTURE2D_DESC::default();
+    image.GetDesc(&mut d);
+    let (uw, uh) = if turn % 2 == 1 { (d.Height, d.Width) } else { (d.Width, d.Height) };
+    let shaders = super::hdr::Shaders::new(&device)?;
+    let upright = texture(&device, uw, uh, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET)?;
+    // Started at the announced size, as the picture is, so the pass has to follow the real one.
+    let frame = texture(&device, dd.ModeDesc.Width, dd.ModeDesc.Height, d.Format, D3D11_BIND_SHADER_RESOURCE)?;
+    let mut pass = super::hdr::ToneMap::new(&device, shaders, &frame, &upright, 1.0, false, turn, (0, 0))?;
+    pass.take(&device, &context, &image)?;
+    pass.draw(&context);
+    let read_desc = D3D11_TEXTURE2D_DESC {
+        Width: uw, Height: uh, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0,
+    };
+    let mut read = None;
+    device.CreateTexture2D(&read_desc, None, Some(&mut read)).map_err(err("reading the image back"))?;
+    let read = read.ok_or("reading the image back")?;
+    context.CopyResource(&read, &upright);
+    let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+    context.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut map)).map_err(err("reading the image back"))?;
+    let mut rows = Vec::with_capacity((uw * uh * 4) as usize);
+    for y in 0..uh {
+        rows.extend_from_slice(std::slice::from_raw_parts((map.pData as *const u8).add((y * map.RowPitch) as usize), (uw * 4) as usize));
+    }
+    context.Unmap(&read, 0);
+    let lit = rows.chunks(4).filter(|p| p[0] > 8 || p[1] > 8 || p[2] > 8).count();
+    let lit = lit * 100 / (uw * uh) as usize;
+    if let Some(path) = std::env::var_os("SILL_SNAPSHOT") {
+        std::fs::write(&path, bmp(uw, uh, &rows)).map_err(err("saving the snapshot"))?;
+    }
+    let name = adapter.GetDesc1().map(|d| String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string()).unwrap_or_default();
+    Ok(format!(
+        "{}×{} announced, {}×{} image, turned {}°, upright {uw}×{uh}, {lit}% not black, from {name}",
+        dd.ModeDesc.Width, dd.ModeDesc.Height, d.Width, d.Height, turn * 90
+    ))
+}
+
+/// A top-down 32-bit BMP of BGRA rows.
+fn bmp(w: u32, h: u32, bgra: &[u8]) -> Vec<u8> {
+    let mut f = Vec::with_capacity(54 + bgra.len());
+    f.extend_from_slice(b"BM");
+    f.extend_from_slice(&(54 + bgra.len() as u32).to_le_bytes());
+    f.extend_from_slice(&[0; 4]);
+    f.extend_from_slice(&54u32.to_le_bytes());
+    f.extend_from_slice(&40u32.to_le_bytes());
+    f.extend_from_slice(&(w as i32).to_le_bytes());
+    f.extend_from_slice(&(-(h as i32)).to_le_bytes());
+    f.extend_from_slice(&1u16.to_le_bytes());
+    f.extend_from_slice(&32u16.to_le_bytes());
+    f.extend_from_slice(&[0; 24]);
+    f.extend_from_slice(bgra);
+    f
+}
+
+/// DXGI_MODE_ROTATION as quarter turns: 1 = 90°, 2 = 180°, 3 = 270°.
+fn rotation(r: DXGI_MODE_ROTATION) -> u32 {
+    match r {
+        DXGI_MODE_ROTATION_ROTATE90 => 1,
+        DXGI_MODE_ROTATION_ROTATE180 => 2,
+        DXGI_MODE_ROTATION_ROTATE270 => 3,
+        _ => 0,
+    }
 }
 
 struct Pipeline {
@@ -135,9 +204,13 @@ struct Pipeline {
     others: Vec<Other>,
     /// Where this monitor is in the picture: (0, 0) except for all displays.
     main_at: (i32, i32),
-    /// An HDR or sideways screen: the captured image, and the pass that makes `desktop` of it
-    /// (upright, 8-bit sRGB). None: the capture is copied straight into `desktop`.
-    pass: Option<(ID3D11Texture2D, super::hdr::ToneMap)>,
+    /// An HDR or sideways screen: the pass that makes `desktop` of its image (upright, 8-bit
+    /// sRGB). None: the capture is copied straight into `desktop`.
+    pass: Option<super::hdr::ToneMap>,
+    /// Streaming all displays side by side.
+    all: bool,
+    /// This monitor's name, to remember its real image size by.
+    name: [u16; 32],
     /// The PC's pointer drawn into the picture, when Sill's settings say so, and where it is.
     pointer: Option<super::hdr::Pointer>,
     pointer_at: Option<(i32, i32)>,
@@ -163,10 +236,25 @@ struct Pipeline {
 /// One more monitor in the all-displays picture.
 struct Other {
     duplication: IDXGIOutputDuplication,
-    frame: ID3D11Texture2D,
     pass: super::hdr::ToneMap,
     /// Where it is in the picture.
     at: (i32, i32),
+    /// Its first image has come in (said once in the log, as a black monitor is otherwise a mystery).
+    seen: bool,
+}
+
+/// Monitors whose images turned out a different size than Windows announced: their real upright
+/// size, by name, used from then on.
+static REAL_SIZE: Mutex<Vec<([u16; 32], (u32, u32))>> = Mutex::new(Vec::new());
+
+fn real_size(name: &[u16; 32]) -> Option<(u32, u32)> {
+    REAL_SIZE.lock().unwrap().iter().find(|(n, _)| n == name).map(|x| x.1)
+}
+
+fn remember_size(name: [u16; 32], size: (u32, u32)) {
+    let mut v = REAL_SIZE.lock().unwrap();
+    v.retain(|(n, _)| *n != name);
+    v.push((name, size));
 }
 
 fn union(a: RECT, b: RECT) -> RECT {
@@ -198,16 +286,12 @@ unsafe fn other(device: &ID3D11Device, output: &IDXGIOutput, desc: &DXGI_OUTPUT_
     };
     let float = hdr && duplication.GetDesc().ModeDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
     let dd = duplication.GetDesc();
-    let turn = match dd.Rotation {
-        DXGI_MODE_ROTATION_ROTATE90 => 1,
-        DXGI_MODE_ROTATION_ROTATE180 => 2,
-        DXGI_MODE_ROTATION_ROTATE270 => 3,
-        _ => 0,
-    };
+    let turn = rotation(dd.Rotation);
     let frame = texture(device, dd.ModeDesc.Width, dd.ModeDesc.Height, if float { DXGI_FORMAT_R16G16B16A16_FLOAT } else { DXGI_FORMAT_B8G8R8A8_UNORM }, D3D11_BIND_SHADER_RESOURCE)?;
     let scale = if float { super::hdr::white_scale(&desc.DeviceName) } else { 1.0 };
     let pass = super::hdr::ToneMap::new(device, shaders.clone(), &frame, desktop, scale, float, turn, at)?;
-    Ok(Other { duplication, frame, pass, at })
+    crate::say!("Adding a monitor to All displays: {}×{} at ({}, {}), turned {}°{}.", dd.ModeDesc.Width, dd.ModeDesc.Height, at.0, at.1, turn * 90, if float { ", HDR" } else { "" });
+    Ok(Other { duplication, pass, at, seen: false })
 }
 
 /// The part of `w` on the monitor.
@@ -284,18 +368,12 @@ impl Pipeline {
             let (dw, dh) = (dd.ModeDesc.Width, dd.ModeDesc.Height);
             // A screen turned to portrait delivers its image as the panel scans it out; the pass turns
             // it upright (DXGI_MODE_ROTATION: 1 = 90°, 2 = 180°, 3 = 270°).
-            let turn: u32 = match dd.Rotation {
-                DXGI_MODE_ROTATION_ROTATE90 => 1,
-                DXGI_MODE_ROTATION_ROTATE180 => 2,
-                DXGI_MODE_ROTATION_ROTATE270 => 3,
-                _ => 0,
-            };
+            let turn: u32 = rotation(dd.Rotation);
+            let announced = if turn == 1 || turn == 3 { (dh, dw) } else { (dw, dh) };
             let (full_w, full_h) = if all {
                 ((whole.right - whole.left) as u32, (whole.bottom - whole.top) as u32)
-            } else if turn == 1 || turn == 3 {
-                (dh, dw)
             } else {
-                (dw, dh)
+                real_size(&desc.DeviceName).unwrap_or(announced)
             };
             let (mut uw, mut uh) = (full_w, full_h);
             // A window streams as its part of the screen (unless it's mostly off this monitor).
@@ -357,7 +435,7 @@ impl Pipeline {
                     if turn != 0 {
                         crate::say!("This screen is turned sideways: its picture is turned upright for the device.");
                     }
-                    Some((frame, pass))
+                    Some(pass)
                 }
                 None => None,
             };
@@ -435,7 +513,7 @@ impl Pipeline {
             hub.stream_changed.store(true, Ordering::SeqCst);
             crate::say!("Streaming {}: {uw}×{uh} as {width}×{height} at up to {fps} fps, HEVC on {}.", if window.is_some() { "a window" } else { "the screen" }, encoder.name);
             Ok(Pipeline {
-                _device: device, context, duplication, desktop, others, main_at, pass, pointer, pointer_at: None, drawing_pointer, video_context, processor,
+                _device: device, context, duplication, desktop, others, main_at, pass, all, name: desc.DeviceName, pointer, pointer_at: None, drawing_pointer, video_context, processor,
                 input_view: input_view.ok_or("video processor input")?, surfaces, next_surface: 0, encoder,
                 fps,
                 bitrate,
@@ -444,6 +522,35 @@ impl Pipeline {
                 monitor: r,
             })
         }
+    }
+
+    /// This monitor's new image into `desktop`. An image of another size than the picture was
+    /// built for (Windows announced a different one) ends this pipeline, and the next is built at
+    /// the image's real size.
+    unsafe fn take_main(&mut self, r: IDXGIResource) -> Result<()> {
+        let t: ID3D11Texture2D = r.cast().map_err(err("desktop image"))?;
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        self.desktop.GetDesc(&mut d);
+        let size = match &mut self.pass {
+            Some(pass) => {
+                pass.take(&self._device, &self.context, &t)?;
+                pass.size()
+            }
+            None => {
+                let mut got = D3D11_TEXTURE2D_DESC::default();
+                t.GetDesc(&mut got);
+                (got.Width, got.Height)
+            }
+        };
+        if !self.all && size != (d.Width, d.Height) {
+            remember_size(self.name, size);
+            return Err(format!("this screen's image is {}×{}, not the {}×{} Windows announced; starting again at its real size", size.0, size.1, d.Width, d.Height));
+        }
+        match &self.pass {
+            Some(pass) => pass.draw(&self.context),
+            None => self.context.CopyResource(&self.desktop, &t),
+        }
+        Ok(())
     }
 
     /// Runs until nobody is connected (Ok) or the capture or encoder fails (Err: a new pipeline).
@@ -497,11 +604,12 @@ impl Pipeline {
             }
             // 1. A new desktop image, if there is one (waits up to 4 ms).
             unsafe {
+                let mut pointer_moved = false;
+                let mut main_new = false;
                 let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
                 let mut resource: Option<IDXGIResource> = None;
                 match self.duplication.AcquireNextFrame(4, &mut info, &mut resource) {
                     Ok(()) => {
-                        let mut pointer_moved = false;
                         if info.PointerShapeBufferSize > 0 {
                             if let (Some((rgba, w, h)), Some(p)) = (pointer_shape(&self.duplication, &info, hub), self.pointer.as_mut()) {
                                 p.set_image(&self._device, &rgba, w, h);
@@ -519,65 +627,67 @@ impl Pipeline {
                         }
                         // A frame with no present time carries only the pointer: its image can be
                         // blank, and taking it as the first one left a quiet screen black for good.
-                        if info.LastPresentTime != 0 {
-                            if let Some(r) = resource {
-                                let t: ID3D11Texture2D = r.cast().map_err(err("desktop image"))?;
-                                match &self.pass {
-                                    Some((frame, pass)) => {
-                                        self.context.CopyResource(frame, &t);
-                                        pass.draw(&self.context);
-                                    }
-                                    None => self.context.CopyResource(&self.desktop, &t),
-                                }
-                                have_image = true;
-                                dirty = true;
-                                pointer_moved = true;
-                            }
-                        }
-                        // All displays: each other monitor's new image, drawn at its place.
-                        for o in &self.others {
-                            let mut oi = DXGI_OUTDUPL_FRAME_INFO::default();
-                            let mut res: Option<IDXGIResource> = None;
-                            match o.duplication.AcquireNextFrame(0, &mut oi, &mut res) {
-                                Ok(()) => {
-                                    if oi.LastPresentTime != 0 {
-                                        if let Some(r) = res {
-                                            let t: ID3D11Texture2D = r.cast().map_err(err("desktop image"))?;
-                                            self.context.CopyResource(&o.frame, &t);
-                                            o.pass.draw(&self.context);
-                                            dirty = true;
-                                            pointer_moved = true;
-                                        }
-                                    }
-                                    if oi.LastMouseUpdateTime != 0 && oi.PointerPosition.Visible.as_bool() {
-                                        self.pointer_at = Some((oi.PointerPosition.Position.x + o.at.0, oi.PointerPosition.Position.y + o.at.1));
-                                        pointer_moved = true;
-                                    }
-                                    let _ = o.duplication.ReleaseFrame();
-                                }
-                                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
-                                Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => return Err("a screen changed (resolution, lock screen or an administrator prompt)".into()),
-                                Err(e) => return Err(format!("screen capture stopped: {e}")),
-                            }
-                        }
-                        // The pointer over the picture: the clean image again, then the pointer where it is.
-                        if let (true, true, Some(p), Some((_, pass))) = (pointer_moved, have_image, &self.pointer, &self.pass) {
-                            if info.LastPresentTime == 0 || !self.others.is_empty() {
-                                pass.draw(&self.context);
-                                for o in &self.others {
-                                    o.pass.draw(&self.context);
-                                }
-                            }
-                            if let Some((x, y)) = self.pointer_at {
-                                p.draw(&self.context, x, y);
-                            }
-                            dirty = true;
-                        }
+                        let taken = match resource.filter(|_| info.LastPresentTime != 0) {
+                            Some(r) => self.take_main(r).map(Some),
+                            None => Ok(None),
+                        };
                         let _ = self.duplication.ReleaseFrame();
+                        if taken?.is_some() {
+                            have_image = true;
+                            dirty = true;
+                            pointer_moved = true;
+                            main_new = true;
+                        }
                     }
                     Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
                     Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => return Err("the screen changed (resolution, lock screen or an administrator prompt)".into()),
                     Err(e) => return Err(format!("screen capture stopped: {e}")),
+                }
+                // All displays: each other monitor's new image, drawn at its place. Asked every turn,
+                // not only when this monitor changed, so a busy second screen beside a still first
+                // one keeps moving.
+                for o in self.others.iter_mut() {
+                    let mut oi = DXGI_OUTDUPL_FRAME_INFO::default();
+                    let mut res: Option<IDXGIResource> = None;
+                    match o.duplication.AcquireNextFrame(0, &mut oi, &mut res) {
+                        Ok(()) => {
+                            let taken = match res.filter(|_| oi.LastPresentTime != 0) {
+                                Some(r) => r.cast::<ID3D11Texture2D>().map_err(err("desktop image")).and_then(|t| o.pass.take(&self._device, &self.context, &t)).map(Some),
+                                None => Ok(None),
+                            };
+                            if oi.LastMouseUpdateTime != 0 && oi.PointerPosition.Visible.as_bool() {
+                                self.pointer_at = Some((oi.PointerPosition.Position.x + o.at.0, oi.PointerPosition.Position.y + o.at.1));
+                                pointer_moved = true;
+                            }
+                            let _ = o.duplication.ReleaseFrame();
+                            if taken?.is_some() {
+                                o.pass.draw(&self.context);
+                                if !o.seen {
+                                    o.seen = true;
+                                    let (w, h) = o.pass.size();
+                                    crate::say!("The monitor at ({}, {}) sent its first image: {w}×{h}.", o.at.0, o.at.1);
+                                }
+                                dirty = true;
+                                pointer_moved = true;
+                            }
+                        }
+                        Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
+                        Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => return Err("a screen changed (resolution, lock screen or an administrator prompt)".into()),
+                        Err(e) => return Err(format!("screen capture stopped: {e}")),
+                    }
+                }
+                // The pointer over the picture: the clean image again, then the pointer where it is.
+                if let (true, true, Some(p), Some(pass)) = (pointer_moved, have_image, &self.pointer, &self.pass) {
+                    if !main_new || !self.others.is_empty() {
+                        pass.draw(&self.context);
+                        for o in &self.others {
+                            o.pass.draw(&self.context);
+                        }
+                    }
+                    if let Some((x, y)) = self.pointer_at {
+                        p.draw(&self.context, x, y);
+                    }
+                    dirty = true;
                 }
             }
             if second.elapsed() >= Duration::from_secs(1) {

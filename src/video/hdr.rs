@@ -112,6 +112,9 @@ unsafe fn bytes(b: &ID3DBlob) -> &[u8] {
 pub struct ToneMap {
     shaders: Shaders,
     look: ID3D11Buffer,
+    /// The captured image's copy, which the pass reads.
+    frame: ID3D11Texture2D,
+    turn: u32,
     source: ID3D11ShaderResourceView,
     target: ID3D11RenderTargetView,
     size: (u32, u32),
@@ -158,11 +161,44 @@ impl ToneMap {
         Ok(ToneMap {
             shaders,
             look: look.ok_or("HDR settings")?,
+            frame: from.clone(),
+            turn,
             source: source.ok_or("HDR image")?,
             target: target.ok_or("HDR image")?,
             size: (w, h),
             at,
         })
+    }
+
+    /// The upright image's size.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Takes a new captured image. Its copy is made again whenever the image's size or format
+    /// isn't the copy's: Windows' announced size can differ from the images it sends (a sideways
+    /// screen's has), and a copy between different sizes silently does nothing, leaving black.
+    pub unsafe fn take(&mut self, device: &ID3D11Device, context: &ID3D11DeviceContext, image: &ID3D11Texture2D) -> Result<()> {
+        let (mut have, mut got) = (D3D11_TEXTURE2D_DESC::default(), D3D11_TEXTURE2D_DESC::default());
+        self.frame.GetDesc(&mut have);
+        image.GetDesc(&mut got);
+        if (got.Width, got.Height, got.Format) != (have.Width, have.Height, have.Format) {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: got.Width, Height: got.Height, MipLevels: 1, ArraySize: 1, Format: got.Format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, CPUAccessFlags: 0, MiscFlags: 0,
+            };
+            let (mut frame, mut source) = (None, None);
+            device.CreateTexture2D(&desc, None, Some(&mut frame)).map_err(|e| format!("a screen's image: {e}"))?;
+            let frame = frame.ok_or("a screen's image")?;
+            device.CreateShaderResourceView(&frame, None, Some(&mut source)).map_err(|e| format!("a screen's image: {e}"))?;
+            crate::say!("A screen's image came in at {}×{} (format {}), not the {}×{} (format {}) Windows announced: the picture follows the image.", got.Width, got.Height, got.Format.0, have.Width, have.Height, have.Format.0);
+            self.frame = frame;
+            self.source = source.ok_or("a screen's image")?;
+            self.size = if self.turn % 2 == 1 { (got.Height, got.Width) } else { (got.Width, got.Height) };
+        }
+        context.CopyResource(&self.frame, image);
+        Ok(())
     }
 
     /// Converts the latest image. The context's state is the pipeline's alone, so it is just set.
@@ -420,5 +456,46 @@ mod tests {
             assert_eq!(row, [50, 50, 200, 200, 200], "the first screen, then the second");
         }
     }
+
+    /// Windows announced one size and sent another (as a sideways screen did on a tester's PC): the
+    /// pass follows the image it is handed instead of copying nothing and drawing black.
+    #[test]
+    fn follows_the_real_image_size() {
+        unsafe {
+            let (mut device, mut context) = (None, None);
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_FLAG(0), Some(&[D3D_FEATURE_LEVEL_11_0]), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context)).unwrap();
+            let (device, context) = (device.unwrap(), context.unwrap());
+            let tex = |w: u32, h: u32, bind: u32, usage, cpu: u32, data: Option<&[u8]>| {
+                let desc = D3D11_TEXTURE2D_DESC { Width: w, Height: h, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: usage, BindFlags: bind, CPUAccessFlags: cpu, MiscFlags: 0 };
+                let init = data.map(|d| D3D11_SUBRESOURCE_DATA { pSysMem: d.as_ptr() as *const _, SysMemPitch: w * 4, SysMemSlicePitch: 0 });
+                let mut t = None;
+                device.CreateTexture2D(&desc, init.as_ref().map(|i| i as *const _), Some(&mut t)).unwrap();
+                t.unwrap()
+            };
+            // Announced 2×3 (already the upright shape); the panel's image really is 3×2, turned 90°.
+            let announced = tex(2, 3, D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, 0, None);
+            let (w, h) = (3u32, 2u32);
+            let src: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| { let v = (10 + 10 * x + 50 * y) as u8; [v, v, v, 255] })).collect();
+            let image = tex(w, h, D3D11_BIND_SHADER_RESOURCE.0 as u32, D3D11_USAGE_DEFAULT, 0, Some(&src));
+            let to = tex(2, 3, D3D11_BIND_RENDER_TARGET.0 as u32, D3D11_USAGE_DEFAULT, 0, None);
+            let read = tex(2, 3, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ.0 as u32, None);
+            let mut pass = ToneMap::new(&device, Shaders::new(&device).unwrap(), &announced, &to, 1.0, false, 1, (0, 0)).unwrap();
+            pass.take(&device, &context, &image).unwrap();
+            assert_eq!(pass.size(), (2, 3), "upright size from the real image");
+            pass.draw(&context);
+            context.CopyResource(&read, &to);
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            context.Map(&read, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
+            let px = |x: u32, y: u32| *(map.pData as *const u8).add((y * map.RowPitch + x * 4) as usize);
+            let got: Vec<u8> = (0..3).flat_map(|y| (0..2).map(move |x| (x, y))).map(|(x, y)| px(x, y)).collect();
+            context.Unmap(&read, 0);
+            // Upright (x, y) reads the panel's (y, h - 1 - x), as in turns_sideways_screens_upright.
+            let want: Vec<u8> = (0..3u32).flat_map(|y| (0..2u32).map(move |x| (10 + 10 * y + 50 * (h - 1 - x)) as u8)).collect();
+            println!("got {got:?}, want {want:?}");
+            assert!(got.iter().all(|&v| v > 0), "nothing black: {got:?}");
+            assert_eq!(got, want);
+        }
+    }
+
 }
 
