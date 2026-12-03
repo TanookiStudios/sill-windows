@@ -37,6 +37,17 @@ jobs:
         env:
           SILL_HOME: ${{ runner.temp }}\check
         run: target\release\SillHost.exe --check
+      - name: A screen that comes through black is filled by Windows' plain copy
+        shell: pwsh
+        env:
+          SILL_HOME: ${{ runner.temp }}\blackcheck
+          SILL_TEST_FAST_CAPTURE_BLACK: "1"
+        run: |
+          $out = (& target\release\SillHost.exe --check 2>&1) -join "`n"
+          Write-Output $out
+          if ($out -notmatch 'it took over from the black fast capture') { throw "the safety net didn't take over from a black capture" }
+          if ($out -notmatch '(\d+)% not black' -or [int]$Matches[1] -lt 50) { throw "the picture is still black after the safety net took over" }
+          $global:LASTEXITCODE = 0  # the encoder check in --check fails on this GPU-less machine; this step is about the picture
       - name: Pair window, photographed and its QR code scanned
         continue-on-error: true
         shell: pwsh

@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 #[cfg(windows)]
 mod hdr;
 pub mod soft;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod plain;
 #[cfg(windows)]
 mod windows;
 

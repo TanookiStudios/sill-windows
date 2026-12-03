@@ -91,7 +91,7 @@ pub fn check_capture() {
 /// One desktop image from a plain Direct3D device, with none of the video parts, through the same
 /// pass the picture uses (turned upright, sized from the real image).
 unsafe fn capture_one_image() -> Result<String> {
-    let (adapter, output, _) = find_output(None)?;
+    let (adapter, output, desc) = find_output(None)?;
     let mut device = None;
     let mut context = None;
     D3D11CreateDevice(
@@ -138,6 +138,10 @@ unsafe fn capture_one_image() -> Result<String> {
     let mut pass = super::hdr::ToneMap::new(&device, shaders, &frame, &upright, 1.0, false, turn, (0, 0))?;
     pass.take(&device, &context, &image)?;
     pass.draw(&context);
+    // The safety net, on this screen: SILL_TEST_FAST_CAPTURE_BLACK makes the fast capture's image
+    // count as black, to prove the plain copy takes over and fills the picture.
+    let mut net = super::plain::Net::new(desc.DesktopCoordinates, (0, 0), false);
+    let (_, plain_lit) = net.check(&device, &context, &upright, force_black())?;
     let read_desc = D3D11_TEXTURE2D_DESC {
         Width: uw, Height: uh, MipLevels: 1, ArraySize: 1, Format: DXGI_FORMAT_B8G8R8A8_UNORM,
         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Usage: D3D11_USAGE_STAGING,
@@ -158,9 +162,15 @@ unsafe fn capture_one_image() -> Result<String> {
     let lit = lit * 100 / (uw * uh) as usize;
     let name = adapter.GetDesc1().map(|d| String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string()).unwrap_or_default();
     Ok(format!(
-        "{}×{} announced, {}×{} image, turned {}°, upright {uw}×{uh}, {lit}% not black, from {name}",
-        dd.ModeDesc.Width, dd.ModeDesc.Height, d.Width, d.Height, turn * 90
+        "{}×{} announced, {}×{} image, turned {}°, upright {uw}×{uh}, {lit}% not black, from {name}; Windows' plain copy {:.0}% lit{}",
+        dd.ModeDesc.Width, dd.ModeDesc.Height, d.Width, d.Height, turn * 90, plain_lit * 100.0,
+        if net.for_good { ", and it took over from the black fast capture" } else { "" }
     ))
+}
+
+/// Tests only: the fast capture's images count as black, so the safety net (plain.rs) takes over.
+fn force_black() -> bool {
+    std::env::var_os("SILL_TEST_FAST_CAPTURE_BLACK").is_some()
 }
 
 /// DXGI_MODE_ROTATION as quarter turns: 1 = 90°, 2 = 180°, 3 = 270°.
@@ -182,6 +192,10 @@ struct Pipeline {
     desktop: ID3D11Texture2D,
     /// All displays: the other monitors, each drawn into `desktop` at its place.
     others: Vec<Other>,
+    /// All displays: monitors the fast capture couldn't start on, shown by Windows' plain copy.
+    lone: Vec<super::plain::Net>,
+    /// The safety net for this monitor (plain.rs).
+    main_net: super::plain::Net,
     /// Where this monitor is in the picture: (0, 0) except for all displays.
     main_at: (i32, i32),
     /// An HDR or sideways screen: the pass that makes `desktop` of its image (upright, 8-bit
@@ -221,6 +235,8 @@ struct Other {
     at: (i32, i32),
     /// Its first image has come in (said once in the log, as a black monitor is otherwise a mystery).
     seen: bool,
+    /// Its safety net (plain.rs).
+    net: super::plain::Net,
 }
 
 /// Monitors whose images turned out a different size than Windows announced: their real upright
@@ -271,7 +287,7 @@ unsafe fn other(device: &ID3D11Device, output: &IDXGIOutput, desc: &DXGI_OUTPUT_
     let scale = if float { super::hdr::white_scale(&desc.DeviceName) } else { 1.0 };
     let pass = super::hdr::ToneMap::new(device, shaders.clone(), &frame, desktop, scale, float, turn, at)?;
     crate::say!("Adding a monitor to All displays: {}×{} at ({}, {}), turned {}°{}.", dd.ModeDesc.Width, dd.ModeDesc.Height, at.0, at.1, turn * 90, if float { ", HDR" } else { "" });
-    Ok(Other { duplication, pass, at, seen: false })
+    Ok(Other { duplication, pass, at, seen: false, net: super::plain::Net::new(desc.DesktopCoordinates, at, false) })
 }
 
 /// The part of `w` on the monitor.
@@ -391,17 +407,21 @@ impl Pipeline {
                 _ => None,
             };
             let mut others = Vec::new();
+            let mut lone = Vec::new();
             if let Some(s) = &shaders {
                 for (o, d) in &found {
                     let at = (d.DesktopCoordinates.left - whole.left, d.DesktopCoordinates.top - whole.top);
                     match other(&device, o, d, s, &desktop, at) {
                         Ok(x) => others.push(x),
-                        Err(e) => crate::warn!("A monitor was left out of All displays: {e}."),
+                        Err(e) => {
+                            crate::warn!("The fast capture couldn't start on the monitor at ({}, {}): {e}. Windows' plain copy shows it instead.", at.0, at.1);
+                            lone.push(super::plain::Net::new(d.DesktopCoordinates, at, true));
+                        }
                     }
                 }
             }
             if all {
-                crate::say!("Streaming all {} displays side by side.", others.len() + 1);
+                crate::say!("Streaming all {} displays side by side.", others.len() + lone.len() + 1);
             }
             let pass = match shaders {
                 Some(shaders) => {
@@ -493,7 +513,7 @@ impl Pipeline {
             hub.stream_changed.store(true, Ordering::SeqCst);
             crate::say!("Streaming {}: {uw}×{uh} as {width}×{height} at up to {fps} fps, HEVC on {}.", if window.is_some() { "a window" } else { "the screen" }, encoder.name);
             Ok(Pipeline {
-                _device: device, context, duplication, desktop, others, main_at, pass, all, name: desc.DeviceName, pointer, pointer_at: None, drawing_pointer, video_context, processor,
+                _device: device, context, duplication, desktop, others, lone, main_net: super::plain::Net::new(r, main_at, false), main_at, pass, all, name: desc.DeviceName, pointer, pointer_at: None, drawing_pointer, video_context, processor,
                 input_view: input_view.ok_or("video processor input")?, surfaces, next_surface: 0, encoder,
                 fps,
                 bitrate,
@@ -541,6 +561,9 @@ impl Pipeline {
         let interval = Duration::from_secs_f64(1.0 / self.fps as f64);
         let mut next_slot = Instant::now();
         let mut have_image = false;
+        // The fast capture has sent this monitor's image (have_image can also come from the safety net).
+        let mut main_seen = false;
+        let force_black = force_black();
         let mut dirty = false;
         let mut timestamp: i64 = 0;
         let mut waiting_since: Option<Instant> = None;
@@ -610,16 +633,22 @@ impl Pipeline {
                         }
                         // A frame with no present time carries only the pointer: its image can be
                         // blank, and taking it as the first one left a quiet screen black for good.
-                        let taken = match resource.filter(|_| info.LastPresentTime != 0) {
+                        let taken = match resource.filter(|_| info.LastPresentTime != 0 && !self.main_net.for_good) {
                             Some(r) => self.take_main(r).map(Some),
                             None => Ok(None),
                         };
                         let _ = self.duplication.ReleaseFrame();
                         if taken?.is_some() {
                             have_image = true;
+                            main_seen = true;
                             dirty = true;
                             pointer_moved = true;
                             main_new = true;
+                            if !self.main_net.checked {
+                                if let Err(e) = self.main_net.check(&self._device, &self.context, &self.desktop, force_black) {
+                                    crate::warn!("The picture couldn't be checked for black: {e}.");
+                                }
+                            }
                         }
                     }
                     Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {}
@@ -634,7 +663,7 @@ impl Pipeline {
                     let mut res: Option<IDXGIResource> = None;
                     match o.duplication.AcquireNextFrame(0, &mut oi, &mut res) {
                         Ok(()) => {
-                            let taken = match res.filter(|_| oi.LastPresentTime != 0) {
+                            let taken = match res.filter(|_| oi.LastPresentTime != 0 && !o.net.for_good) {
                                 Some(r) => r.cast::<ID3D11Texture2D>().map_err(err("desktop image")).and_then(|t| o.pass.take(&self._device, &self.context, &t)).map(Some),
                                 None => Ok(None),
                             };
@@ -650,6 +679,11 @@ impl Pipeline {
                                     let (w, h) = o.pass.size();
                                     crate::say!("The monitor at ({}, {}) sent its first image: {w}×{h}.", o.at.0, o.at.1);
                                 }
+                                if !o.net.checked {
+                                    if let Err(e) = o.net.check(&self._device, &self.context, &self.desktop, force_black) {
+                                        crate::warn!("The monitor at ({}, {}) couldn't be checked for black: {e}.", o.at.0, o.at.1);
+                                    }
+                                }
                                 dirty = true;
                                 pointer_moved = true;
                             }
@@ -659,12 +693,42 @@ impl Pipeline {
                         Err(e) => return Err(format!("screen capture stopped: {e}")),
                     }
                 }
+                // The safety net: the plain copy for monitors the fast capture leaves black or silent.
+                if self.main_net.tick(main_seen, &self.context, &self.desktop) {
+                    have_image = true;
+                    dirty = true;
+                    pointer_moved = true;
+                }
+                for o in self.others.iter_mut() {
+                    if o.net.tick(o.seen, &self.context, &self.desktop) {
+                        dirty = true;
+                        pointer_moved = true;
+                    }
+                }
+                for n in self.lone.iter_mut() {
+                    if n.tick(true, &self.context, &self.desktop) {
+                        dirty = true;
+                        pointer_moved = true;
+                    }
+                }
                 // The pointer over the picture: the clean image again, then the pointer where it is.
                 if let (true, true, Some(p), Some(pass)) = (pointer_moved, have_image, &self.pointer, &self.pass) {
-                    if !main_new || !self.others.is_empty() {
-                        pass.draw(&self.context);
+                    let net_showing = self.main_net.showing() || !self.lone.is_empty() || self.others.iter().any(|o| o.net.showing());
+                    if !main_new || !self.others.is_empty() || net_showing {
+                        if self.main_net.showing() {
+                            self.main_net.put(&self.context, &self.desktop);
+                        } else {
+                            pass.draw(&self.context);
+                        }
                         for o in &self.others {
-                            o.pass.draw(&self.context);
+                            if o.net.showing() {
+                                o.net.put(&self.context, &self.desktop);
+                            } else {
+                                o.pass.draw(&self.context);
+                            }
+                        }
+                        for n in &self.lone {
+                            n.put(&self.context, &self.desktop);
                         }
                     }
                     if let Some((x, y)) = self.pointer_at {
