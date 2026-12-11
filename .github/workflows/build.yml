@@ -203,6 +203,9 @@ jobs:
           Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();'
           "Sill runs in session $((Get-Process -Id $p.Id -ErrorAction SilentlyContinue).SessionId); this shell in $((Get-Process -Id $PID).SessionId); the screen's session is $([W.K]::WTSGetActiveConsoleSessionId())."
           Get-Content "$dir\Sill-log.txt" -ErrorAction SilentlyContinue | Select-Object -First 15
+          if (-not $linked) {
+            "SillHost still running: $(-not $p.HasExited); exit code: $($p.ExitCode); files in its folder: $((Get-ChildItem $dir).Name -join ', ')"
+          }
           Stop-Process $p -ErrorAction SilentlyContinue
           if (-not $linked) { throw "the person's Sill never connected to the helper" }
           & target\release\SillHost.exe --uninstall-service
