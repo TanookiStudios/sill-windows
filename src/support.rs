@@ -10,12 +10,15 @@ pub const SUPPORT_URL: &str = "https://tanookistudios.com/support";
 const FIRST_ASK: u32 = 5;
 const DAY: u64 = 24 * 60 * 60;
 
+/// Under the signature on the About Maddie window.
+const THANKS: &str = "Also thanks to Fabian Haecker for all of the bug reports. Without his help, the Windows version of this app would be an absolute, unusable mess.";
+
 pub fn note() -> Vec<String> {
     let t = crate::i18n::t;
     [
         "I already used Sill to reach my Mac from my iPad, and I loved it. My Windows PC had nothing like it, so I asked whether Sill could talk to Windows too. This is the answer.",
         "It’s free and open source, and it’ll stay that way. Your iPad talks straight to your PC, encrypted, with no account and no server in between. Sill itself is Noah Saffer’s work. I built the Windows end.",
-        "If it saves you a few trips to your desk, a tip helps me keep building things like this.",
+        "Here’s the honest bit: nobody pays me to make this. Tips from the people who use my apps are my salary, and they’re what lets me spend my days fixing bugs and building the next thing. If it saves you a few trips to your desk, a tip of any size means a lot.",
         "Special thanks to Fabian, who tested it on a real PC from the very first version, found the second-monitor, HDR and sideways-screen bugs, and checked every fix.",
         "So, from me to you: thank you for giving it a try.",
     ]
@@ -135,7 +138,7 @@ pub fn show_note() {
         heading: None,
         paragraphs: note(),
         signature: true,
-        footer: Some(crate::i18n::t("© 2026 Maddie")),
+        footer: Some(format!("{}\n\n{}", crate::i18n::t(THANKS), crate::i18n::t("© 2026 Maddie"))),
         buttons: vec![crate::i18n::t("Support my work"), crate::i18n::t("Close")],
     });
     if choice == Some(0) {
@@ -203,5 +206,7 @@ mod tests {
         assert!(n[3].starts_with("Special thanks to Fabian"));
         assert!(n[4].starts_with("So, from me to you: thank you"), "the closing stays last");
         assert!(!n.iter().any(|p| p.contains("on my own")), "never \"on my own\"");
+        assert!(n[2].contains("my salary"), "says why tips matter");
+        assert!(THANKS.contains("Fabian Haecker"));
     }
 }
