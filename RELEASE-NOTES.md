@@ -1,7 +1,8 @@
-Sill for Windows 0.2.2 makes sure no screen shows up black.
+Sill for Windows 0.2.3 updates the About Maddie note.
 
-- **A safety net for black screens:** when a screen first appears, Sill checks it. If the fast capture shows it black but Windows' own screen copy shows something, that screen switches to Windows' copy from then on. The same happens for a screen the fast capture can't start on, or one that never sends a picture. A screen that really is black, like a dark film, is left alone.
-- **From 0.2.1:** screens turned to portrait, and screens that send a different size than they announce, show what's there.
+- **About Maddie** (right-click the Sill icon by the clock) now says why tips matter, and thanks Fabian Haecker, whose testing and bug reports fixed second monitors, HDR screens and sideways screens.
+- **Tip for iPhone users:** on a tall, portrait monitor, the iPhone's trackpad moves faster up and down than across. Turn on Larger Picture in Sill's settings on the iPhone and both directions match.
+- **From 0.2.2:** a screen that comes through black switches to Windows' own screen copy.
 
 If you have 0.1.x or 0.2.x, Sill offers this update by itself.
 
