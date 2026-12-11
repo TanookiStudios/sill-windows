@@ -199,6 +199,10 @@ jobs:
           do { Start-Sleep 1; $linked = (Get-ChildItem "$dir\Sill-log*.txt" -ErrorAction SilentlyContinue | Select-String -Pattern 'lock screen helper is connected' -Quiet) } while (-not $linked -and (Get-Date) -lt $end)
           Get-Process SillSecure -ErrorAction SilentlyContinue | Format-Table Id, SessionId, ProcessName
           Get-Content "$dir\Sill-log.txt" -ErrorAction SilentlyContinue | Select-String 'helper|secure|Lock screen'
+          # Which Windows session each side is in: the helper joins the one at the screen.
+          Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();'
+          "Sill runs in session $((Get-Process -Id $p.Id -ErrorAction SilentlyContinue).SessionId); this shell in $((Get-Process -Id $PID).SessionId); the screen's session is $([W.K]::WTSGetActiveConsoleSessionId())."
+          Get-Content "$dir\Sill-log.txt" -ErrorAction SilentlyContinue | Select-Object -First 15
           Stop-Process $p -ErrorAction SilentlyContinue
           if (-not $linked) { throw "the person's Sill never connected to the helper" }
           & target\release\SillHost.exe --uninstall-service
