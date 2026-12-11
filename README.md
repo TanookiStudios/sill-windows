@@ -156,8 +156,8 @@ details filled in and shows you the log file to attach. Your pairing code is nev
 ## Thanks
 
 - **Noah Saffer**, for Sill, its open protocol and the iPad app this works with.
-- **The first person to test it on a real PC**, who found the second-monitor, HDR and sideways-screen bugs
-  and checked every fix. (Name added with their OK.)
+- **Fabian**, who tested it on a real PC from the very first version, found the second-monitor, HDR and
+  sideways-screen bugs, and checked every fix.
 - Everyone who sends a bug report. Each one makes it better for the next person.
 
 ## What's not done yet

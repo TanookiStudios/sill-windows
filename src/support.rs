@@ -16,6 +16,7 @@ pub fn note() -> Vec<String> {
         "I already used Sill to reach my Mac from my iPad, and I loved it. My Windows PC had nothing like it, so I asked whether Sill could talk to Windows too. This is the answer.",
         "It’s free and open source, and it’ll stay that way. Your iPad talks straight to your PC, encrypted, with no account and no server in between. Sill itself is Noah Saffer’s work. I built the Windows end.",
         "If it saves you a few trips to your desk, a tip helps me keep building things like this.",
+        "Special thanks to Fabian, who tested it on a real PC from the very first version, found the second-monitor, HDR and sideways-screen bugs, and checked every fix.",
         "So, from me to you: thank you for giving it a try.",
     ]
     .map(t)
@@ -198,8 +199,9 @@ mod tests {
     #[test]
     fn the_note_keeps_maddies_closing() {
         let n = note();
-        assert_eq!(n.len(), 4);
-        assert!(n[3].starts_with("So, from me to you: thank you"));
+        assert_eq!(n.len(), 5);
+        assert!(n[3].starts_with("Special thanks to Fabian"));
+        assert!(n[4].starts_with("So, from me to you: thank you"), "the closing stays last");
         assert!(!n.iter().any(|p| p.contains("on my own")), "never \"on my own\"");
     }
 }
