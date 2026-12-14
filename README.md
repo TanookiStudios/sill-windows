@@ -173,14 +173,11 @@ details filled in and shows you the log file to attach. Your pairing code is nev
 
 ## What has been tested, and how
 
-**Nobody has run this on a real PC with a real iPad yet.** One piece is still unproven anywhere: the
-step on the PC's graphics chip that turns the captured screen into HEVC video (the color conversion
-and the hardware encoder). It needs a real graphics chip, so its first real run will be on your PC.
-Two independent reviews compared that code with Microsoft's documentation and with Chromium, FFmpeg
-and others, and fixed what they found. `MORNING.md` is the test sheet.
+**On real PCs with a real iPad and iPhone:** video, HDR screens, second monitors, sideways screens,
+single windows, All displays, the lock screen, touch and pen, PCs without an HEVC video chip, and a
+Windows on ARM PC have all been tested. `MORNING.md` is the test sheet.
 
-Everything else has run for real. Sound and windows on your PC are the other things to try,
-because sound capture needs a sound card and streaming one window needs the graphics chip.
+Before that, everything ran for real like this:
 
 - **The real Sill app (version 0.6.1 built from Sill's source, on a simulated iPad) against this
   program.** It found the program over Bonjour, showed it as Not paired, asked to pair, took the code,
