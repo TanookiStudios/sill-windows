@@ -367,7 +367,7 @@ impl Wheel {
 }
 
 /// What the injector does with each event, as plain values (so the logic is tested anywhere).
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     MoveTo(i32, i32),
     Button { right: bool, down: bool },
@@ -709,6 +709,45 @@ impl Repeat {
     }
 }
 
+/// Windows lifts a finger or pen it hasn't heard about for a moment, and a device says nothing while
+/// one is held still. So what is down is said again until it lifts.
+#[derive(Default)]
+struct Held {
+    /// The touch and the pen that are down, and when each was last posted.
+    down: [Option<(Action, f64)>; 2],
+}
+
+impl Held {
+    const AGAIN: f64 = 0.05;
+
+    fn note(&mut self, a: &Action, now: f64) {
+        let (slot, phase) = match a {
+            Action::Contact { pen, phase, .. } => (*pen as usize, *phase),
+            Action::Pen { phase, .. } => (1, *phase),
+            _ => return,
+        };
+        self.down[slot] = matches!(phase, Phase::Down | Phase::Move).then(|| (a.clone(), now));
+    }
+
+    fn due(&self) -> Option<f64> {
+        self.down.iter().flatten().map(|d| d.1 + Self::AGAIN).reduce(f64::min)
+    }
+
+    /// What to say again now.
+    fn tick(&mut self, now: f64) -> Vec<Action> {
+        let mut out = Vec::new();
+        for (a, at) in self.down.iter_mut().flatten() {
+            if now >= *at + Self::AGAIN {
+                *at = now;
+                let (Action::Contact { phase, .. } | Action::Pen { phase, .. }) = a else { continue };
+                *phase = Phase::Move;
+                out.push(a.clone());
+            }
+        }
+        out
+    }
+}
+
 /// What the input thread takes.
 pub enum Command {
     Event(u64, InputEvent),
@@ -754,8 +793,14 @@ pub fn start(rect: std::sync::Arc<std::sync::Mutex<Rect>>) -> std::sync::mpsc::S
             let mut repeat = Repeat::new(delay, interval);
             let clock = Instant::now();
             let now = || clock.elapsed().as_secs_f64();
+            let mut held = Held::default();
             loop {
-                let wait = repeat.due().map(|d| (d - now()).max(0.0)).unwrap_or(3600.0);
+                held.tick(now()).into_iter().for_each(post);
+                let wait = [repeat.due(), held.due()].into_iter().flatten().reduce(f64::min).map(|d| (d - now()).max(0.0)).unwrap_or(3600.0);
+                let mut post = |a: Action| {
+                    held.note(&a, now());
+                    post(a)
+                };
                 match rx.recv_timeout(Duration::from_secs_f64(wait)) {
                     Ok(Command::Event(device, e)) => {
                         let prefs = crate::prefs::get();
@@ -763,7 +808,7 @@ pub fn start(rect: std::sync::Arc<std::sync::Mutex<Rect>>) -> std::sync::mpsc::S
                         t.keys.map = KeyMap::from_prefs(&prefs);
                         let mode = PointerMode::from_prefs(&prefs);
                         if t.mode != mode {
-                            t.release().into_iter().for_each(post); // nothing held across a change of mode
+                            t.release().into_iter().for_each(&mut post); // nothing held across a change of mode
                             t.mode = mode;
                         }
                         match &e {
@@ -784,7 +829,7 @@ pub fn start(rect: std::sync::Arc<std::sync::Mutex<Rect>>) -> std::sync::mpsc::S
                     }
                     Ok(Command::Pen(device, e)) => {
                         let r = *rect.lock().unwrap();
-                        pencil.take(&e, device, r).into_iter().for_each(post);
+                        pencil.take(&e, device, r).into_iter().for_each(&mut post);
                     }
                     Ok(Command::Gesture(name)) => {
                         repeat.stop();
@@ -795,15 +840,15 @@ pub fn start(rect: std::sync::Arc<std::sync::Mutex<Rect>>) -> std::sync::mpsc::S
                         if repeat.owner() == device {
                             repeat.stop();
                         }
-                        pencil.left(device).into_iter().for_each(post);
+                        pencil.left(device).into_iter().for_each(&mut post);
                         if let Some(mut t) = devices.remove(&device) {
-                            t.release().into_iter().for_each(post);
+                            t.release().into_iter().for_each(&mut post);
                         }
                     }
                     Ok(Command::Quit) => {
                         repeat.stop();
-                        pencil.leave().into_iter().for_each(post);
-                        devices.values_mut().flat_map(|t| t.release()).for_each(post);
+                        pencil.leave().into_iter().for_each(&mut post);
+                        devices.values_mut().flat_map(|t| t.release()).for_each(&mut post);
                         devices.clear();
                     }
                     Err(RecvTimeoutError::Timeout) => {
@@ -1142,6 +1187,22 @@ mod tests {
         }
         let lock: InputEvent = serde_json::from_slice(&down.as_pointer().unwrap()).unwrap();
         assert_eq!(lock, InputEvent::Pointer { action: PointerAction::LeftDown, x: 0.0, y: 0.0 }, "a plain click for the lock screen");
+    }
+
+    #[test]
+    fn a_finger_or_pen_held_still_stays_down() {
+        let touch = |phase| Action::Contact { pen: false, x: 5, y: 6, phase };
+        let mut h = Held::default();
+        assert_eq!(h.due(), None, "nothing down, nothing to say");
+        h.note(&touch(Phase::Down), 1.0);
+        assert!(h.tick(1.01).is_empty(), "not yet");
+        assert_eq!(h.tick(1.06), vec![touch(Phase::Move)], "said again, as a move, never a second press");
+        assert!(h.tick(1.07).is_empty());
+        assert_eq!(h.tick(1.2), vec![touch(Phase::Move)]);
+        h.note(&Action::MoveTo(1, 1), 1.2);
+        assert!(h.due().is_some(), "the mouse doesn't lift it");
+        h.note(&touch(Phase::Up), 1.3);
+        assert_eq!((h.due(), h.tick(9.0)), (None, vec![]), "lifted: quiet");
     }
 
     #[test]

@@ -562,7 +562,7 @@ async fn pencil_pressure_on_windows() {
     let go = [
         (pen(serde_json::json!({"phase": "hover", "samples": [{"x": x, "y": y, "alt": 1.5708, "az": 0.0}]})), 100),
         (one("down", 0.0, 0.1), 100),
-        (one("move", 0.01, 0.5), 2500), // held still: the stroke must not be dropped
+        (one("move", 0.01, 0.5), 2500), // held still: Windows would lift it, so Sill says it again
         (one("move", 0.02, 1.0), 100),
         (one("up", 0.02, 0.0), 100),
         (one("hover", 0.03, 0.0), 100),
