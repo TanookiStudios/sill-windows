@@ -1,0 +1,34 @@
+name: winget check
+
+# Installs the released version from packaging/winget the way a person's winget command would, then
+# removes it again. Run it before sending new manifests to Microsoft.
+on:
+  workflow_dispatch:
+  push:
+    paths: [packaging/winget/**, .github/workflows/winget-check.yml]
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install and remove it with winget
+        shell: pwsh
+        run: |
+          $dir = (Get-ChildItem packaging\winget\manifests\t\TanookiStudios\SillForWindows -Directory | Sort-Object { [version]$_.Name } | Select-Object -Last 1).FullName
+          winget --version
+          winget validate --manifest $dir --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw "winget doesn't accept the manifests" }
+          winget settings --enable LocalManifestFiles
+          winget install --manifest $dir --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { throw "winget couldn't install it ($LASTEXITCODE)" }
+          function Entry { Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -like 'Sill for Windows*' }
+          $e = Entry
+          $e | Format-List DisplayName, DisplayVersion, Publisher, InstallLocation
+          $exe = Join-Path $e.InstallLocation 'SillHost.exe'
+          if (-not (Test-Path $exe)) { throw "SillHost.exe isn't where the installer says" }
+          if ($e.DisplayVersion -ne (Split-Path $dir -Leaf)) { throw "the installed version is $($e.DisplayVersion)" }
+          Get-Process SillHost -ErrorAction SilentlyContinue | Stop-Process -Force
+          winget uninstall --name 'Sill for Windows' --silent --disable-interactivity --accept-source-agreements
+          if ($LASTEXITCODE -ne 0) { throw "winget couldn't remove it ($LASTEXITCODE)" }
+          if (Entry) { throw "it is still listed after removing it" }
