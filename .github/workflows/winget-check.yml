@@ -10,6 +10,7 @@ on:
 jobs:
   check:
     runs-on: windows-latest
+    timeout-minutes: 10 # an installer that stops to ask something waits forever
     steps:
       - uses: actions/checkout@v4
       - name: Install and remove it with winget
