@@ -583,7 +583,7 @@ async fn pencil_pressure_on_windows() {
     let at = |what: &str| events.lines().position(|l| l.starts_with(what));
     assert_eq!(events.lines().filter(|l| l.starts_with("down")).count(), 1, "one stroke, though it was held still");
     assert!(!events.contains("canceled=True"), "Windows didn't cancel the held pen");
-    assert!(at("down") < at("up"), "the pen lifted");
+    assert!(at("up ").is_some_and(|up| Some(up) > at("down ")), "the pen lifted");
 }
 
 /// Settings that live on the PC, on real Windows: taps as touch, keys by where they are on the

@@ -22,8 +22,6 @@ PackageVersion: $ver
 InstallerType: inno
 Scope: user
 InstallModes: [interactive, silent, silentWithProgress]
-InstallerSwitches:
-  Custom: /CURRENTUSER # without it, setup stops to ask who it is for, even when silent
 UpgradeBehavior: install
 Installers:
 - Architecture: x64

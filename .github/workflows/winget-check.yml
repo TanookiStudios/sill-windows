@@ -21,6 +21,9 @@ jobs:
           winget validate --manifest $dir --disable-interactivity
           if ($LASTEXITCODE -ne 0) { throw "winget doesn't accept the manifests" }
           winget settings --enable LocalManifestFiles
+          # winget marks an installer from a manifest on disk as untrusted, so SmartScreen's blue warning stops
+          # this unsigned one. From Microsoft's own list it is marked trusted. Off here, on this throwaway machine.
+          New-ItemProperty HKLM:\SOFTWARE\Policies\Microsoft\Windows\System -Name EnableSmartScreen -Value 0 -PropertyType DWord -Force | Out-Null
           $w = Start-Process winget -ArgumentList 'install','--manifest',"`"$dir`"",'--silent','--accept-package-agreements','--accept-source-agreements','--disable-interactivity','--verbose-logs' -PassThru -NoNewWindow
           if (-not $w.WaitForExit(120000)) {
             # Stuck: say what is running and photograph the screen.
