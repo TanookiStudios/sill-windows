@@ -21,8 +21,20 @@ jobs:
           winget validate --manifest $dir --disable-interactivity
           if ($LASTEXITCODE -ne 0) { throw "winget doesn't accept the manifests" }
           winget settings --enable LocalManifestFiles
-          winget install --manifest $dir --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
-          if ($LASTEXITCODE -ne 0) { throw "winget couldn't install it ($LASTEXITCODE)" }
+          $w = Start-Process winget -ArgumentList 'install','--manifest',"`"$dir`"",'--silent','--accept-package-agreements','--accept-source-agreements','--disable-interactivity','--verbose-logs' -PassThru -NoNewWindow
+          if (-not $w.WaitForExit(120000)) {
+            # Stuck: say what is running and photograph the screen.
+            Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'Sill' -and $_.Name -ne 'pwsh.exe' } | Format-List Name, CommandLine
+            Get-Process | Where-Object MainWindowTitle | Format-Table Name, MainWindowTitle -AutoSize | Out-String -Width 200
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $i.Save("$pwd\stuck.png")
+            Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -Filter *.log | Sort-Object LastWriteTime | Select-Object -Last 2 | Get-Content | Select-Object -Last 40
+            throw 'winget never finished installing it'
+          }
+          if ($w.ExitCode -ne 0) { throw "winget couldn't install it ($($w.ExitCode))" }
           function Entry { Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -like 'Sill for Windows*' }
           $e = Entry
           $e | Format-List DisplayName, DisplayVersion, Publisher, InstallLocation
@@ -33,3 +45,9 @@ jobs:
           winget uninstall --name 'Sill for Windows' --silent --disable-interactivity --accept-source-agreements
           if ($LASTEXITCODE -ne 0) { throw "winget couldn't remove it ($LASTEXITCODE)" }
           if (Entry) { throw "it is still listed after removing it" }
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: winget-stuck
+          path: stuck.png
+          if-no-files-found: ignore
