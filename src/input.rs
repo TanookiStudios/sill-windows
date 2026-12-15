@@ -20,13 +20,15 @@
 //! own layout decides what they type: on a German PC, the key a US keyboard calls Y types z.
 //!
 //! Taps and the Pencil are a mouse by default; Sill's settings can make them Windows touch (for
-//! touch apps and pinch-zoom) or a pen (for drawing apps, which then ignore the palm).
+//! touch apps and pinch-zoom) or a pen (for drawing apps, which then ignore the palm). With Pencil
+//! Pressure and Tilt on in Sill's own settings (0.7 and later), the Pencil comes as kind 45 instead,
+//! and is always a Windows pen with its real pressure and tilt, whatever taps are.
 //!
 //! Pointer positions are fractions of the streamed picture, mapped onto the captured monitor's
 //! rectangle on the virtual desktop. Scrolls are fractions of the picture too, turned into wheel
 //! units (120 per notch, about 50 pixels).
 
-use crate::protocol::{InputEvent, PointerAction};
+use crate::protocol::{self as p, InputEvent, PointerAction};
 
 /// What ⌘Space does.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -129,6 +131,14 @@ pub struct Rect {
     pub top: i32,
     pub width: i32,
     pub height: i32,
+}
+
+impl Rect {
+    /// A fraction of the picture as a pixel on the desktop.
+    fn point(&self, x: f64, y: f64) -> (i32, i32) {
+        let along = |start: i32, size: i32, f: f64| start + (f.clamp(0.0, 1.0) * (size - 1).max(0) as f64).round() as i32;
+        (along(self.left, self.width, x), along(self.top, self.height, y))
+    }
 }
 
 pub const SHIFT: u64 = 1 << 17;
@@ -366,6 +376,105 @@ pub enum Action {
     Unicode(Vec<u16>),
     /// A finger or pen on the screen, in Windows touch or pen mode.
     Contact { pen: bool, x: i32, y: i32, phase: Phase },
+    /// The Apple Pencil, as a Windows pen.
+    Pen { x: i32, y: i32, phase: Phase, ink: Ink },
+}
+
+/// What a pen says besides its place, in Windows' units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ink {
+    /// 0…1024.
+    pub pressure: u32,
+    /// Degrees from upright, -90…90: to the right, and toward the person.
+    pub tilt: (i32, i32),
+}
+
+impl Ink {
+    /// A pen upright at half pressure, for a Pencil whose pressure Sill doesn't send.
+    #[cfg(windows)]
+    const PLAIN: Ink = Ink { pressure: 512, tilt: (0, 0) };
+    const LIFTED: Ink = Ink { pressure: 0, tilt: (0, 0) };
+
+    fn of(s: &p::PenSample, touching: bool) -> Ink {
+        // Never 0 while touching: some apps read that as no contact.
+        let pressure = if touching { ((s.p.unwrap_or(0.5).clamp(0.0, 1.0) * 1024.0).round() as u32).max(1) } else { 0 };
+        let tilt = match (s.alt, s.az) {
+            (Some(alt), Some(az)) => {
+                let lean = 1.0 / alt.clamp(0.001, std::f64::consts::FRAC_PI_2).tan();
+                let degrees = |along: f64| (lean * along).atan().to_degrees().round() as i32;
+                (degrees(az.cos()), degrees(az.sin()))
+            }
+            _ => (0, 0),
+        };
+        Ink { pressure, tilt }
+    }
+}
+
+/// The Apple Pencil's strokes (kind 45). One for every device: Windows has one pen here, so while one
+/// iPad draws, another's Pencil waits.
+#[derive(Default)]
+pub struct Pencil {
+    owner: Option<u64>,
+    at: (i32, i32),
+    down: bool,
+    hovering: bool,
+}
+
+impl Pencil {
+    pub fn take(&mut self, input: &p::PenInput, device: u64, rect: Rect) -> Vec<Action> {
+        if !input.usable() || ((self.down || self.hovering) && self.owner != Some(device)) {
+            return vec![];
+        }
+        self.owner = Some(device);
+        let samples = input.samples.as_deref().unwrap_or_default();
+        let mut out = Vec::new();
+        match input.phase.as_str() {
+            "leave" => out = self.leave(),
+            "up" | "cancel" => {
+                if self.down {
+                    self.place(samples.first(), rect);
+                    out = self.leave();
+                }
+            }
+            phase => {
+                if phase == "hover" && self.down {
+                    out = self.leave(); // its lift was lost
+                }
+                for s in samples {
+                    self.place(Some(s), rect);
+                    let phase = match phase {
+                        "down" if !self.down => Phase::Down,
+                        _ if self.down => Phase::Move,
+                        _ => Phase::Hover,
+                    };
+                    self.down = phase != Phase::Hover;
+                    self.hovering = phase == Phase::Hover;
+                    out.push(Action::Pen { x: self.at.0, y: self.at.1, phase, ink: Ink::of(s, self.down) });
+                }
+            }
+        }
+        out
+    }
+
+    fn place(&mut self, s: Option<&p::PenSample>, rect: Rect) {
+        if let Some(s) = s {
+            self.at = rect.point(s.x, s.y);
+        }
+    }
+
+    /// Lifts the pen, or ends its hover: nothing it held stays held.
+    pub fn leave(&mut self) -> Vec<Action> {
+        let phase = match (std::mem::take(&mut self.down), std::mem::take(&mut self.hovering)) {
+            (true, _) => Phase::Up,
+            (_, true) => Phase::Away,
+            _ => return vec![],
+        };
+        vec![Action::Pen { x: self.at.0, y: self.at.1, phase, ink: Ink::LIFTED }]
+    }
+
+    pub fn left(&mut self, device: u64) -> Vec<Action> {
+        if self.owner == Some(device) { self.leave() } else { vec![] }
+    }
 }
 
 /// A touch or pen contact's step.
@@ -376,6 +485,8 @@ pub enum Phase {
     Up,
     /// A pen above the screen, not touching it.
     Hover,
+    /// A hovering pen going out of range.
+    Away,
 }
 
 #[derive(Default)]
@@ -412,14 +523,13 @@ impl Translator {
 
     pub fn translate(&mut self, event: &InputEvent, rect: Rect) -> Vec<Action> {
         let point = |x: f64, y: f64| {
-            let px = rect.left + (x.clamp(0.0, 1.0) * (rect.width - 1).max(0) as f64).round() as i32;
-            let py = rect.top + (y.clamp(0.0, 1.0) * (rect.height - 1).max(0) as f64).round() as i32;
+            let (px, py) = rect.point(x, y);
             Action::MoveTo(px, py)
         };
         match event {
             // Touch or pen mode: the left button is a contact; right clicks stay the mouse's.
             InputEvent::Pointer { action, x, y } if self.mode != PointerMode::Mouse && !matches!(action, PointerAction::RightDown | PointerAction::RightUp) => {
-                let Action::MoveTo(px, py) = point(*x, *y) else { unreachable!() };
+                let (px, py) = rect.point(*x, *y);
                 let pen = self.mode == PointerMode::Pen;
                 let phase = match action {
                     PointerAction::LeftDown => {
@@ -602,6 +712,8 @@ impl Repeat {
 /// What the input thread takes.
 pub enum Command {
     Event(u64, InputEvent),
+    /// The Apple Pencil, with its pressure and tilt.
+    Pen(u64, p::PenInput),
     Gesture(String),
     /// A device was heard from: its held key may go on repeating.
     Heard(u64),
@@ -637,6 +749,7 @@ pub fn start(rect: std::sync::Arc<std::sync::Mutex<Rect>>) -> std::sync::mpsc::S
         .spawn(move || {
             // Each device's own keys and buttons, so one leaving lets go of only what it held.
             let mut devices: std::collections::HashMap<u64, Translator> = Default::default();
+            let mut pencil = Pencil::default();
             let (delay, interval) = keyboard_timing();
             let mut repeat = Repeat::new(delay, interval);
             let clock = Instant::now();
@@ -669,6 +782,10 @@ pub fn start(rect: std::sync::Arc<std::sync::Mutex<Rect>>) -> std::sync::mpsc::S
                             post(a);
                         }
                     }
+                    Ok(Command::Pen(device, e)) => {
+                        let r = *rect.lock().unwrap();
+                        pencil.take(&e, device, r).into_iter().for_each(post);
+                    }
                     Ok(Command::Gesture(name)) => {
                         repeat.stop();
                         post(Action::Keys(gesture_strokes_with(&name, &crate::prefs::get().gestures)));
@@ -678,12 +795,14 @@ pub fn start(rect: std::sync::Arc<std::sync::Mutex<Rect>>) -> std::sync::mpsc::S
                         if repeat.owner() == device {
                             repeat.stop();
                         }
+                        pencil.left(device).into_iter().for_each(post);
                         if let Some(mut t) = devices.remove(&device) {
                             t.release().into_iter().for_each(post);
                         }
                     }
                     Ok(Command::Quit) => {
                         repeat.stop();
+                        pencil.leave().into_iter().for_each(post);
                         devices.values_mut().flat_map(|t| t.release()).for_each(post);
                         devices.clear();
                     }
@@ -703,11 +822,11 @@ pub fn start(rect: std::sync::Arc<std::sync::Mutex<Rect>>) -> std::sync::mpsc::S
 /// A finger or pen on the screen, through Windows' synthetic pointer devices (one of each, made
 /// the first time they're needed).
 #[cfg(windows)]
-fn contact(pen: bool, x: i32, y: i32, phase: Phase) {
+fn contact(pen: bool, x: i32, y: i32, phase: Phase, ink: Ink) {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::UI::Controls::*;
     use windows::Win32::UI::Input::Pointer::*;
-    use windows::Win32::UI::WindowsAndMessaging::{PEN_MASK_PRESSURE, PT_PEN, PT_TOUCH, TOUCH_MASK_CONTACTAREA};
+    use windows::Win32::UI::WindowsAndMessaging::{PEN_MASK_PRESSURE, PEN_MASK_TILT_X, PEN_MASK_TILT_Y, PT_PEN, PT_TOUCH, TOUCH_MASK_CONTACTAREA};
     static DEVICES: std::sync::Mutex<[isize; 2]> = std::sync::Mutex::new([0, 0]);
     let mut d = DEVICES.lock().unwrap();
     let slot = pen as usize;
@@ -726,6 +845,7 @@ fn contact(pen: bool, x: i32, y: i32, phase: Phase) {
         Phase::Move => POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
         Phase::Up => POINTER_FLAG_UP,
         Phase::Hover => POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE,
+        Phase::Away => POINTER_FLAG_UPDATE,
     };
     let info = POINTER_INFO {
         pointerType: if pen { PT_PEN } else { PT_TOUCH },
@@ -737,7 +857,7 @@ fn contact(pen: bool, x: i32, y: i32, phase: Phase) {
     let one = if pen {
         POINTER_TYPE_INFO {
             r#type: PT_PEN,
-            Anonymous: POINTER_TYPE_INFO_0 { penInfo: POINTER_PEN_INFO { pointerInfo: info, penMask: PEN_MASK_PRESSURE, pressure: if matches!(phase, Phase::Down | Phase::Move) { 512 } else { 0 }, ..Default::default() } },
+            Anonymous: POINTER_TYPE_INFO_0 { penInfo: POINTER_PEN_INFO { pointerInfo: info, penMask: PEN_MASK_PRESSURE | PEN_MASK_TILT_X | PEN_MASK_TILT_Y, pressure: if matches!(phase, Phase::Down | Phase::Move) { ink.pressure } else { 0 }, tiltX: ink.tilt.0, tiltY: ink.tilt.1, ..Default::default() } },
         }
     } else {
         let r = windows::Win32::Foundation::RECT { left: x - 2, top: y - 2, right: x + 2, bottom: y + 2 };
@@ -809,7 +929,11 @@ fn post(action: Action) {
                 })
                 .collect(),
             Action::Contact { pen, x, y, phase } => {
-                contact(pen, x, y, phase);
+                contact(pen, x, y, phase, Ink::PLAIN);
+                vec![]
+            }
+            Action::Pen { x, y, phase, ink } => {
+                contact(true, x, y, phase, ink);
                 vec![]
             }
             Action::Unicode(units) => units
@@ -987,6 +1111,37 @@ mod tests {
         assert_eq!(pen.translate(&p(PointerAction::Move), R), vec![Action::Contact { pen: true, x: 500, y: 250, phase: Phase::Hover }], "a pen hovers");
         pen.translate(&p(PointerAction::LeftDown), R);
         assert_eq!(pen.translate(&p(PointerAction::LeftUp), R), vec![Action::Contact { pen: true, x: 500, y: 250, phase: Phase::Up }]);
+    }
+
+    #[test]
+    fn the_pencil_draws_with_pressure_and_tilt() {
+        const R: Rect = Rect { left: 100, top: 0, width: 1001, height: 1001 };
+        let msg = |json: &str| serde_json::from_str::<p::PenInput>(json).unwrap();
+        let pen = |x, y, phase, pressure, tilt| Action::Pen { x, y, phase, ink: Ink { pressure, tilt } };
+        let mut pencil = Pencil::default();
+        // Upright, then leaning 45° to the right, then 45° toward the person.
+        assert_eq!(pencil.take(&msg(r#"{"phase":"hover","samples":[{"x":0.5,"y":0.5,"alt":1.5708,"az":0}]}"#), 1, R), vec![pen(600, 500, Phase::Hover, 0, (0, 0))]);
+        assert_eq!(pencil.take(&msg(r#"{"phase":"down","samples":[{"x":0.5,"y":0.5,"p":0,"alt":0.7854,"az":0}]}"#), 1, R), vec![pen(600, 500, Phase::Down, 1, (45, 0))], "touching is never 0");
+        let moved = pencil.take(&msg(r#"{"phase":"move","samples":[{"x":0.6,"y":0.5,"p":0.25,"alt":0.7854,"az":1.5708,"t":4.2},{"x":0.7,"y":0.5,"p":1,"alt":0,"az":3.1416,"t":8.4}]}"#), 1, R);
+        assert_eq!(moved, vec![pen(700, 500, Phase::Move, 256, (0, 45)), pen(800, 500, Phase::Move, 1024, (-90, 0))], "every sample, in order");
+        assert!(pencil.take(&msg(r#"{"phase":"down","samples":[{"x":0,"y":0}]}"#), 2, R).is_empty(), "another iPad waits its turn");
+        assert_eq!(pencil.take(&msg(r#"{"phase":"up","samples":[{"x":0.7,"y":0.6}]}"#), 1, R), vec![pen(800, 600, Phase::Up, 0, (0, 0))]);
+        assert!(pencil.take(&msg(r#"{"phase":"leave"}"#), 1, R).is_empty(), "already gone");
+        // Nothing stays held: a device leaving mid-stroke, a lost lift, a hover that ends.
+        let down = msg(r#"{"phase":"down","samples":[{"x":0,"y":0,"p":0.5}]}"#);
+        pencil.take(&down, 1, R);
+        assert_eq!(pencil.left(1), vec![pen(100, 0, Phase::Up, 0, (0, 0))]);
+        pencil.take(&down, 1, R);
+        let hover = msg(r#"{"phase":"hover","samples":[{"x":0,"y":0}]}"#);
+        assert_eq!(pencil.take(&hover, 1, R), vec![pen(100, 0, Phase::Up, 0, (0, 0)), pen(100, 0, Phase::Hover, 0, (0, 0))]);
+        assert_eq!(pencil.leave(), vec![pen(100, 0, Phase::Away, 0, (0, 0))]);
+        assert!(pencil.leave().is_empty());
+        // Messages Sill says to skip.
+        for bad in [r#"{"phase":"squeeze"}"#, r#"{"phase":"move","samples":[]}"#, r#"{"phase":"down"}"#] {
+            assert!(pencil.take(&msg(bad), 1, R).is_empty(), "{bad}");
+        }
+        let lock: InputEvent = serde_json::from_slice(&down.as_pointer().unwrap()).unwrap();
+        assert_eq!(lock, InputEvent::Pointer { action: PointerAction::LeftDown, x: 0.0, y: 0.0 }, "a plain click for the lock screen");
     }
 
     #[test]

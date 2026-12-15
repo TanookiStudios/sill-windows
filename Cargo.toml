@@ -14,12 +14,14 @@ name = "SillHost"
 path = "src/main.rs"
 
 [features]
-# Off in the published downloads: FDK AAC's license grants no AAC patent rights.
+# Sends sound as AAC-ELD, which every Sill since 0.6 plays, instead of Opus. Off in the published
+# downloads: FDK AAC's license grants no AAC patent rights.
 sound = ["dep:fdk-aac-sys"]
 
 [dependencies]
 base64 = "0.22"
 fdk-aac-sys = { version = "0.5.0", optional = true }
+opusic-sys = "0.7"
 jpeg-encoder = { version = "0.6", default-features = false, features = ["std"] }
 png = { version = "0.17", default-features = false }
 qrcode = { version = "0.14", default-features = false }

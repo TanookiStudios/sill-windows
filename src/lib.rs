@@ -1,7 +1,6 @@
 //! Sill for Windows: the host side of Sill's protocol, for Windows PCs. `main.rs` is the program;
 //! the modules are a library so tests/conformance.rs can check them against Sill's Swift code.
 
-#[cfg(feature = "sound")]
 pub mod audio;
 pub mod catalog;
 pub mod clipboard;

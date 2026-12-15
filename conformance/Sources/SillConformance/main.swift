@@ -59,7 +59,7 @@ func dump(_ dir: URL) throws {
         macName: "Test PC", windows: [], active: .desktop, launchID: "L1", hostVersion: "0.1.0", protocol: 1))))
     try write("hostsettings.bin", message(.hostSettings, Wire.encode(HostSettingsState(
         settings: StreamSettings(maxFPS: 60, bitrate: 15_000_000, captureScale: 1, prioritizeSpeed: true, virtualDisplay: false,
-                                 directWireless: nil, sendAudio: nil),
+                                 directWireless: nil, sendAudio: nil, virtualDesktop: nil, virtualDesktopApps: nil),
         persistent: false, virtualDisplayAvailable: false, virtualDisplayNote: "Not on Windows.", softwareEncoder: false,
         stream: RunningStream(width: 1920, height: 1080, fps: 60, mbps: 15, onVirtualDisplay: false),
         answering: 3, sessionPaired: true))))
@@ -100,6 +100,9 @@ func dump(_ dir: URL) throws {
     try write("pair_qr.bin", message(.pairRequest, Wire.encode(PairRequest(method: PairRequest.qr, proof: Base64URL.encode(proofD),
                                                                           name: "iPad", model: "iPad14,1"))))
 
+    try write("pen_move.bin", message(.pen, Wire.encode(PenInput(phase: PenInput.move, samples: [
+        PenSample(x: 0.5, y: 0.25, p: 0.42, alt: 0.9, az: 0.3, t: 4.2), PenSample(x: 0.51, y: 0.25, p: 0.5, alt: 0.9, az: 0.3, t: 8.4)]))))
+    try write("pen_leave.bin", message(.pen, Wire.encode(PenInput(phase: PenInput.leave))))
     try write("gesture.bin", message(.gesture, Wire.encode(TrackpadGesture(gesture: TrackpadGesture.swipeUp, fingers: 3))))
     try write("clipboard_sub.bin", message(.clipboard, Wire.encode(Clipboard())))
     try write("clipboard_text.bin", message(.clipboard, Wire.encode(Clipboard(text: "Hé"))))
@@ -113,6 +116,7 @@ func dump(_ dir: URL) throws {
     var full = WindowList(macName: "Test PC", windows: [WindowInfo(id: 77, title: "Doc", appName: "Word", bundleID: "C:\\w.exe", width: 800, height: 600)],
                           active: .window(77), launchID: "L1", hostVersion: "0.1.0", protocol: 1, gestures: 1, clipboard: 1)
     full.keyRepeat = 1
+    full.pencil = PenInput.generation
     try write("windowlist_full.bin", message(.windowList, Wire.encode(full)))
     try write("thumbnail.bin", message(.thumbnail, ImageBlob.encodeThumbnail(windowID: 77, jpeg: Data([0xFF, 0xD8, 1]))))
     try write("icon.bin", message(.appIcon, ImageBlob.encodeIcon(bundleID: "C:\\w.exe", png: Data([0x89, 0x50, 1]))))
@@ -187,8 +191,8 @@ func check(_ dir: URL) throws {
     }
     if let (h, p) = load("windowlist_full.bin") {
         let l = Wire.decode(WindowList.self, from: p)
-        expect(h.kind == .windowList && l?.active == .window(77) && l?.windows.first?.bundleID == "C:\\w.exe" && l?.gestures == 1 && l?.clipboard == 1 && l?.keyRepeat == 1,
-               "windowlist_full.bin: a window, active, with gestures, clipboard and key repeat")
+        expect(h.kind == .windowList && l?.active == .window(77) && l?.windows.first?.bundleID == "C:\\w.exe" && l?.gestures == 1 && l?.clipboard == 1 && l?.keyRepeat == 1 && l?.pencil == PenInput.generation,
+               "windowlist_full.bin: a window, active, with gestures, clipboard, key repeat and the Pencil")
     }
     if let (h, p) = load("thumbnail.bin") {
         let t = ImageBlob.decodeThumbnail(p)

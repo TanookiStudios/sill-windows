@@ -314,6 +314,11 @@ impl Hub {
         !self.locked.load(Ordering::SeqCst) && self.settings.lock().unwrap().send_audio && self.clients.lock().unwrap().values().any(|c| c.audio)
     }
 
+    /// Send Audio is on, and nothing connected plays this build's sound.
+    pub fn sound_unplayable(&self) -> bool {
+        self.settings.lock().unwrap().send_audio && !self.clients.lock().unwrap().values().any(|c| c.audio)
+    }
+
     /// A sound packet to every device that plays it, each one's format first. Never counted as a
     /// frame: sound doesn't make the picture drop.
     pub fn send_audio(&self, format: &Arc<Vec<u8>>, epoch: u16, packet: Vec<u8>) {
@@ -550,6 +555,7 @@ impl Host {
             gestures: Some(1),
             clipboard: (!locked).then_some(1),
             key_repeat: Some(1),
+            pencil: Some(1),
             locked: locked.then_some(true),
         })
     }
@@ -583,7 +589,7 @@ impl Host {
                 capture_scale: s.capture_scale,
                 prioritize_speed: s.prioritize_speed,
                 virtual_display: false,
-                send_audio: Some(cfg!(feature = "sound") && s.send_audio),
+                send_audio: Some(s.send_audio),
             },
             persistent: true,
             virtual_display_available: false,
@@ -591,10 +597,10 @@ impl Host {
             software_encoder: false,
             stream: self.hub.stream.lock().unwrap().clone(),
             answering,
-            audio_note: if cfg!(feature = "sound") {
-                self.hub.audio_note.lock().unwrap().clone()
+            audio_note: if self.hub.sound_unplayable() {
+                Some("This version of Sill can't play a Windows PC's sound yet. Look for a Sill update in the App Store.".into())
             } else {
-                Some("This download of Sill for Windows doesn't include sound.".into())
+                self.hub.audio_note.lock().unwrap().clone()
             },
             session_paired: Some(true),
         }
@@ -801,12 +807,27 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(host: Arc<H
                 }
                 Err(_) => crate::warn!("{name}: an input message didn't decode: {}", String::from_utf8_lossy(&payload)),
             },
+            kind::PEN => match serde_json::from_slice::<p::PenInput>(&payload) {
+                Ok(e) => {
+                    host.hub.note_input(id, e.samples.as_ref().is_some_and(|s| !s.is_empty()));
+                    if host.hub.secure_active.load(Ordering::SeqCst) {
+                        if let Some(pointer) = e.as_pointer() {
+                            crate::secure::forward(kind::INPUT, &pointer);
+                        }
+                    } else {
+                        let _ = host.input.send(crate::input::Command::Pen(id, e));
+                    }
+                }
+                Err(_) => crate::warn!("{name}: an Apple Pencil message didn't decode: {}", String::from_utf8_lossy(&payload)),
+            },
             kind::HELLO => {
                 if let Ok(hello) = serde_json::from_slice::<p::Hello>(&payload) {
-                    if cfg!(feature = "sound") && hello.audio.as_ref().is_some_and(|a| a.iter().any(|c| c == "aac-eld")) {
+                    if hello.audio.as_ref().is_some_and(|a| a.iter().any(|c| c == crate::audio::CODEC)) {
                         if let Some(c) = host.hub.clients.lock().unwrap().get_mut(&id) {
                             c.audio = true;
                         }
+                        // The settings it got on connecting may say it can't play the sound.
+                        host.hub.send(id, p::json_message(kind::HOST_SETTINGS, &host.settings_state(None)));
                     }
                     crate::say!(
                         "{name} is {} with Sill {}.",

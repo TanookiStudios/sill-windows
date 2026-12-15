@@ -518,6 +518,74 @@ async fn catalog_and_clipboard_on_windows() {
     // runner can (or a person confirms it on a real PC).
 }
 
+/// The Apple Pencil's pressure and tilt, as a program on real Windows reads them.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn pencil_pressure_on_windows() {
+    if std::env::var_os("SILL_E2E_INPUT").is_none() {
+        return;
+    }
+    let dir = scratch();
+    let (home, code_file, port) = (dir.join("home"), dir.join("code.txt"), 17_000 + (std::process::id() % 1000) as u16);
+    let _host = start(&home, port, &code_file);
+    let device = Device::new();
+    let (_, pc_key) = device.dial(port, b"sill-pair/1").await.unwrap();
+    let key = code_key(&std::fs::read_to_string(&code_file).unwrap(), &pc_key);
+    let k = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key);
+    let proof = ring::hmac::sign(&k, &[b"sill-pair-v1 device\0".as_slice(), &device.fp, &pc_key].concat()).as_ref().to_vec();
+    let mut paired = false;
+    for _ in 0..20 {
+        let (mut s, _) = device.dial(port, b"sill-pair/1").await.unwrap();
+        if pair_request(&mut s, "code", &proof).await.ok {
+            paired = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(paired, "paired");
+    let mut window = Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pen_probe.ps1")).arg("-Dir").arg(&dir)
+        .spawn().unwrap();
+    let place = dir.join("where.json");
+    let end = Instant::now() + Duration::from_secs(30);
+    while !place.exists() && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let w: serde_json::Value = serde_json::from_slice(&std::fs::read(&place).expect("the probe window opened")).unwrap();
+    let n = |k: &str| w[k].as_f64().unwrap();
+    let (x, y) = (n("x") / n("screenW"), n("y") / n("screenH"));
+    let (mut s, _) = device.dial(port, b"sill/1").await.unwrap();
+    let pen = |json: serde_json::Value| p::message(kind::PEN, p::now(), false, &serde_json::to_vec(&json).unwrap());
+    let one = |phase: &str, dx: f64, pressure: f64| pen(serde_json::json!({"phase": phase, "samples": [{"x": x + dx, "y": y, "p": pressure, "alt": 0.7854, "az": 0.0}]}));
+    let go = [
+        (pen(serde_json::json!({"phase": "hover", "samples": [{"x": x, "y": y, "alt": 1.5708, "az": 0.0}]})), 100),
+        (one("down", 0.0, 0.1), 100),
+        (one("move", 0.01, 0.5), 2500), // held still: the stroke must not be dropped
+        (one("move", 0.02, 1.0), 100),
+        (one("up", 0.02, 0.0), 100),
+        (one("hover", 0.03, 0.0), 100),
+        (pen(serde_json::json!({"phase": "leave"})), 500),
+    ];
+    for (m, wait) in go {
+        s.write_all(&m).await.unwrap();
+        s.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+    }
+    let events = std::fs::read_to_string(dir.join("events.txt")).unwrap_or_default();
+    let _ = window.kill();
+    println!("the window saw:\n{events}");
+    let touching: Vec<&str> = events.lines().filter(|l| l.contains("contact=True")).collect();
+    for pressure in ["pressure=102 ", "pressure=512 ", "pressure=1024 "] {
+        assert!(touching.iter().any(|l| l.contains(pressure) && l.contains("tilt=45,0")), "{pressure} with its tilt");
+    }
+    let at = |what: &str| events.lines().position(|l| l.starts_with(what));
+    assert_eq!(events.lines().filter(|l| l.starts_with("down")).count(), 1, "one stroke, though it was held still");
+    assert!(!events.contains("canceled=True"), "Windows didn't cancel the held pen");
+    assert!(at("down") < at("up"), "the pen lifted");
+}
+
 /// Settings that live on the PC, on real Windows: taps as touch, keys by where they are on the
 /// keyboard (a German layout types z for the key a US keyboard calls Y), the icon by the clock, and
 /// a second copy deferring to the first.

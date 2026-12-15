@@ -74,9 +74,9 @@ reach Windows, and a keyboard attached to the iPad works too. Holding a key down
   display settings as white.
 - **Away from home.** A paired iPad can reach the PC through Tailscale or another VPN. There's nothing
   to turn on.
-- **Sound isn't in the downloads.** The code for it is here, but it's only included if you build the
-  program yourself with `cargo build --release --features sound`. Windows has no built-in encoder for
-  the format Sill needs, and the free one's license doesn't cover the AAC patents.
+- **Sound** is sent in Opus, a free format. Sill's iPad app can't play Opus yet, so for now turning on
+  **Send Audio** shows a note instead. (Today's app only plays AAC-ELD, whose patents the free encoder's
+  license doesn't cover. `cargo build --release --features sound` makes a copy for yourself that uses it.)
 
 ## Settings
 
@@ -88,8 +88,10 @@ Start menu):
 - **Language**: English, Español or Deutsch, or the same as Windows.
 - **Show the PC's mouse pointer in the picture**, for apps where the iPad's own pointer isn't enough.
 - **Taps and Apple Pencil act as** a mouse, Windows touch (for touch apps and pinch-zoom), or a pen
-  (for drawing apps, which then ignore your palm). Sill's app doesn't send Pencil pressure, so a pen
-  draws at one steady pressure.
+  (for drawing apps, which then ignore your palm).
+- **Apple Pencil pressure and tilt** need no setting here. In Sill 0.7 or later on the iPad, open Settings
+  and turn on **Pencil Pressure and Tilt**. The Pencil is then a real Windows pen, for drawing apps that
+  support one, and fingers stay whatever you chose above.
 - **The Command key acts as** Ctrl or the Windows key, and **Command-Space opens** Start, Search, or
   nothing (Ctrl+Space).
 - **Trackpad gestures**: what each three- or four-finger swipe and pinch does: Task View, the last
@@ -163,12 +165,12 @@ details filled in and shows you the log file to attach. Your pairing code is nev
 ## What's not done yet
 
 - Menus of apps that draw their own instead of using Windows' classic menus.
-- Images on the clipboard, Apple Pencil pressure, and game controllers: Sill's iPad app doesn't send
+- Images on the clipboard and game controllers: Sill's iPad app doesn't send
   them, so they need Sill itself to add them first.
 - Pairing by USB cable isn't set up the way the Mac does it. The iPad may still find the PC over the
   cable if Apple's Windows app (Apple Devices, from the Microsoft Store) is installed, but that's
   untested. Reaching the PC over the open internet without a VPN isn't possible, as with Sill on a Mac.
-- Sound, in the downloads (see **Using it**).
+- Sound you can hear: the PC sends it, and Sill's iPad app needs to learn to play Opus (see **Using it**).
 - A signed program, so Windows still shows its blue warning the first time.
 
 ## What has been tested, and how
@@ -241,8 +243,8 @@ Apache License 2.0. This program is a separate Windows host written to work with
 contains no code from Sill's apps, but its protocol follows Sill's design and its tests build
 Sill's code as the reference. Licensed under the Apache License 2.0 (see `LICENSE`).
 
-Sound uses the Fraunhofer FDK AAC library, under its own license (see `THIRD-PARTY-NOTICES.txt`). It
-is only compiled with `--features sound`, is not in the published downloads, and its license grants
+Sound uses the Opus library, under its own license (see `THIRD-PARTY-NOTICES.txt`). The Fraunhofer FDK
+AAC library is only compiled with `--features sound`, is not in the published downloads, and its license grants
 no patent rights, so check the AAC patent terms before distributing a build with it.
 
 This is an independent project, not made, endorsed or supported by Sill's developer.

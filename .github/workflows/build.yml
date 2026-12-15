@@ -17,8 +17,11 @@ jobs:
         # The runner has no GPU or desktop to capture, so the end-to-end test skips only the picture.
         env:
           SILL_E2E_NO_VIDEO: "1"
-        run: cargo test --release --features sound -- --nocapture
-      - name: Build SillHost.exe, without sound, as the downloads are
+        run: |
+          cargo test --release --features sound -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cargo test --release -- --nocapture
+      - name: Build SillHost.exe, with Opus for sound, as the downloads are
         run: cargo build --release
       - name: Smoke test the built program
         shell: pwsh
@@ -231,7 +234,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Tests (without sound, whose encoder library doesn't build for ARM here)
+      - name: Tests (with Opus; the AAC-ELD library doesn't build for ARM here)
         env:
           SILL_E2E_NO_VIDEO: "1"
         run: cargo test --release -- --nocapture

@@ -1,11 +1,12 @@
 //! The PC's sound on the device (kind 43): what Windows plays, captured with WASAPI loopback, encoded
-//! as AAC-ELD (48 kHz stereo, 480 frames a packet, 128 kbps) and sent as Audio.swift lays it out.
-//! Only while Send Audio is on and a device's hello lists "aac-eld". Windows has no AAC-ELD encoder
-//! of its own, so this uses Fraunhofer's FDK AAC library. Windows delivers nothing while nothing
-//! plays; a gap like that ends a segment, and the next sound starts a new one.
+//! (48 kHz stereo, 480 frames a packet, 128 kbps) and sent as Audio.swift lays it out. Only while Send
+//! Audio is on and a device's hello lists this build's codec: Opus, which is free for anyone to use, or
+//! with the `sound` feature AAC-ELD, through Fraunhofer's FDK AAC library. Windows delivers nothing
+//! while nothing plays; a gap like that ends a segment, and the next sound starts a new one.
 
 use crate::protocol::{self as p, kind};
 use crate::server::Hub;
+#[cfg(feature = "sound")]
 use fdk_aac_sys as fdk;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -17,7 +18,66 @@ const BITRATE: u32 = 128_000;
 /// A silence this long in what Windows delivers ends a segment.
 const GAP: Duration = Duration::from_millis(50);
 
+/// This build's codec, as a device's hello names it, and its encoder.
+#[cfg(feature = "sound")]
+pub const CODEC: &str = "aac-eld";
+#[cfg(feature = "sound")]
+pub type Encoder = Eld;
+#[cfg(not(feature = "sound"))]
+pub const CODEC: &str = "opus";
+#[cfg(not(feature = "sound"))]
+pub type Encoder = Opus;
+
+/// One Opus encoder.
+pub struct Opus {
+    h: *mut opusic_sys::OpusEncoder,
+    /// Opus needs none.
+    pub cookie: Vec<u8>,
+    pub priming: u32,
+    out: Vec<u8>,
+}
+
+// The handle is used from one thread at a time.
+unsafe impl Send for Opus {}
+
+impl Opus {
+    pub fn new() -> Result<Opus, String> {
+        use opusic_sys::*;
+        unsafe {
+            let mut error = 0;
+            // The low delay kind: 2.5 ms instead of 6.5, and the same sound at this bitrate.
+            let h = opus_encoder_create(RATE as i32, 2, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &mut error);
+            if error != OPUS_OK || h.is_null() {
+                return Err(format!("the Opus encoder didn't open ({error})"));
+            }
+            let mut e = Opus { h, cookie: Vec::new(), priming: 0, out: vec![0; 4000] };
+            let mut lookahead = 0i32;
+            if opus_encoder_ctl(h, OPUS_SET_BITRATE_REQUEST, BITRATE as i32) != OPUS_OK || opus_encoder_ctl(h, OPUS_GET_LOOKAHEAD_REQUEST, &mut lookahead as *mut i32) != OPUS_OK {
+                return Err("the Opus encoder refused its settings".into());
+            }
+            e.priming = lookahead as u32;
+            Ok(e)
+        }
+    }
+
+    /// One block of `FRAMES` stereo frames.
+    pub fn encode(&mut self, pcm: &[i16]) -> Option<Vec<u8>> {
+        if pcm.len() != FRAMES * 2 {
+            return None;
+        }
+        let n = unsafe { opusic_sys::opus_encode(self.h, pcm.as_ptr(), FRAMES as i32, self.out.as_mut_ptr(), self.out.len() as i32) };
+        (n > 0).then(|| self.out[..n as usize].to_vec())
+    }
+}
+
+impl Drop for Opus {
+    fn drop(&mut self) {
+        unsafe { opusic_sys::opus_encoder_destroy(self.h) }
+    }
+}
+
 /// One AAC-ELD encoder.
+#[cfg(feature = "sound")]
 pub struct Eld {
     h: fdk::HANDLE_AACENCODER,
     pub cookie: Vec<u8>,
@@ -26,8 +86,10 @@ pub struct Eld {
 }
 
 // The handle is used from one thread at a time.
+#[cfg(feature = "sound")]
 unsafe impl Send for Eld {}
 
+#[cfg(feature = "sound")]
 impl Eld {
     pub fn new() -> Result<Eld, String> {
         unsafe {
@@ -83,6 +145,7 @@ impl Eld {
     }
 }
 
+#[cfg(feature = "sound")]
 impl Drop for Eld {
     fn drop(&mut self) {
         unsafe {
@@ -107,10 +170,13 @@ pub fn apple_cookie(config: &[u8]) -> Vec<u8> {
 /// Kind 43, type 1: how to decode what follows.
 pub fn format_message(epoch: u16, cookie: &[u8], priming: u32) -> Vec<u8> {
     use base64::Engine;
-    let f = serde_json::json!({
-        "codec": "aac-eld", "sampleRate": RATE, "channels": 2, "framesPerPacket": FRAMES, "primingFrames": priming,
-        "bitrate": BITRATE, "epoch": epoch, "cookie": base64::engine::general_purpose::STANDARD.encode(apple_cookie(cookie)), "source": "desktop",
+    let mut f = serde_json::json!({
+        "codec": CODEC, "sampleRate": RATE, "channels": 2, "framesPerPacket": FRAMES, "primingFrames": priming,
+        "bitrate": BITRATE, "epoch": epoch, "source": "desktop",
     });
+    if !cookie.is_empty() {
+        f["cookie"] = base64::engine::general_purpose::STANDARD.encode(apple_cookie(cookie)).into();
+    }
     let mut d = vec![1u8];
     d.extend_from_slice(&serde_json::to_vec(&f).unwrap_or_default());
     p::message(kind::AUDIO, p::now(), false, &d)
@@ -164,7 +230,7 @@ pub fn start(hub: Arc<Hub>) {
 
 fn run(hub: &Hub, epoch: u16) -> Result<(), String> {
     let mut capture = platform::Capture::open()?;
-    let mut encoder = Eld::new()?;
+    let mut encoder = Encoder::new()?;
     let mut format = Arc::new(format_message(epoch, &encoder.cookie, encoder.priming));
     let (mut pending, mut seq, mut segment_start) = (Vec::<f32>::new(), 0u32, true);
     let mut last_data = Instant::now();
@@ -183,7 +249,7 @@ fn run(hub: &Hub, epoch: u16) -> Result<(), String> {
             if last_data.elapsed() > GAP && !segment_start {
                 // Nothing playing: what's short of a block is dropped, and the next sound starts clean.
                 pending.clear();
-                encoder = Eld::new()?;
+                encoder = Encoder::new()?;
                 format = Arc::new(format_message(epoch, &encoder.cookie, encoder.priming));
                 segment_start = true;
             }
@@ -354,6 +420,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn encodes_opus() {
+        let mut e = Opus::new().unwrap();
+        assert_eq!(e.priming, 120, "2.5 ms");
+        let packets: Vec<Vec<u8>> = (0..100).map(|b| {
+            let block: Vec<i16> = (0..FRAMES * 2).map(|i| (((b * FRAMES + i / 2) as f32 / 40.0).sin() * 8000.0) as i16).collect();
+            e.encode(&block).expect("a packet for every block")
+        }).collect();
+        let average = packets.iter().map(|p| p.len()).sum::<usize>() / packets.len();
+        assert!((60..260).contains(&average), "about 160 bytes at 128 kbps: {average}");
+        // The first byte of every packet says 10 ms of full-range stereo, one frame: what Sill is told.
+        assert!(packets.iter().all(|p| p[0] == 0xF4), "{:02x}", packets[0][0]);
+        assert!(e.encode(&[0; 10]).is_none(), "a short block makes nothing");
+    }
+
+    #[cfg(feature = "sound")]
+    #[test]
     fn encodes_aac_eld() {
         let mut e = Eld::new().unwrap();
         assert!(!e.cookie.is_empty(), "an AudioSpecificConfig");
@@ -366,6 +448,7 @@ mod tests {
         assert!((100..260).contains(&average), "about 160 bytes at 128 kbps: {average}");
     }
 
+    #[cfg(feature = "sound")]
     #[test]
     fn cookie_is_apples() {
         // Written by Apple's AudioConverter for 48 kHz stereo AAC-ELD at 480 frames and 128 kbps.

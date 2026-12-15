@@ -44,6 +44,7 @@ pub mod kind {
     pub const CLIPBOARD: u8 = 32;
     pub const AUDIO: u8 = 43;
     pub const KEYFRAME_REQUEST: u8 = 44;
+    pub const PEN: u8 = 45;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -157,6 +158,9 @@ pub struct WindowList {
     /// 1: this host repeats a held key, so a device sends a hardware keyboard's characters as keys.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_repeat: Option<i64>,
+    /// 1: this host takes the Apple Pencil as a pen, with its pressure and tilt (kind 45).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pencil: Option<i64>,
     /// This PC is locked: the list holds no windows and no `clipboard`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locked: Option<bool>,
@@ -260,6 +264,55 @@ pub enum ScrollPhase {
     Ended,
     MomentumBegan,
     MomentumEnded,
+}
+
+/// Kind 45, device to host (Pen.swift): one phase of the Apple Pencil, with its samples, oldest first.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PenInput {
+    /// "hover", "down", "move", "up", "cancel" or "leave". A later phase is skipped.
+    pub phase: String,
+    #[serde(default)]
+    pub samples: Option<Vec<PenSample>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct PenSample {
+    /// Fractions of the video frame.
+    pub x: f64,
+    pub y: f64,
+    /// Pressure, 0…1. None while hovering.
+    pub p: Option<f64>,
+    /// Altitude in radians: π/2 upright, 0 flat on the glass.
+    pub alt: Option<f64>,
+    /// Azimuth in radians: where the Pencil's top points, 0 along +x, π/2 down the frame.
+    pub az: Option<f64>,
+}
+
+impl PenInput {
+    /// Whether the message is one to act on (Sill's own rules): a phase this build knows, with the
+    /// number of samples that phase carries.
+    pub fn usable(&self) -> bool {
+        let n = self.samples.as_ref().map_or(0, Vec::len);
+        match self.phase.as_str() {
+            "move" => (1..=32).contains(&n),
+            "hover" | "down" | "up" => n == 1,
+            "cancel" => n <= 1,
+            "leave" => true,
+            _ => false,
+        }
+    }
+
+    /// The same thing as a plain pointer message (kind 8's JSON), for the lock screen's helper.
+    pub fn as_pointer(&self) -> Option<Vec<u8>> {
+        let s = self.samples.as_ref()?.last()?;
+        let action = match self.phase.as_str() {
+            "hover" | "move" => "move",
+            "down" => "leftDown",
+            "up" | "cancel" => "leftUp",
+            _ => return None,
+        };
+        serde_json::to_vec(&serde_json::json!({"pointer": {"_0": action, "x": s.x, "y": s.y}})).ok()
+    }
 }
 
 /// InputEvent (Input.swift). Positions are fractions (0…1) of the video frame.

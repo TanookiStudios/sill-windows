@@ -66,7 +66,7 @@ fn window_list() -> p::WindowList {
     p::WindowList {
         mac_name: "Test PC".into(), windows: vec![], active: p::StreamSource::Desktop {},
         launch_id: Some("L1".into()), host_version: Some("0.1.0".into()), protocol: Some(1),
-        gestures: None, clipboard: None, key_repeat: None, locked: None,
+        gestures: None, clipboard: None, key_repeat: None, pencil: None, locked: None,
     }
 }
 
@@ -74,7 +74,7 @@ fn full_list() -> p::WindowList {
     p::WindowList {
         windows: vec![p::WindowInfo { id: 77, title: "Doc".into(), app_name: "Word".into(), bundle_id: "C:\\w.exe".into(), width: 800, height: 600 }],
         active: p::StreamSource::Window { id: 77 },
-        gestures: Some(1), clipboard: Some(1), key_repeat: Some(1),
+        gestures: Some(1), clipboard: Some(1), key_repeat: Some(1), pencil: Some(1),
         ..window_list()
     }
 }
@@ -161,6 +161,10 @@ fn device_messages_decode() {
     for (name, want) in cases {
         assert_eq!(decode::<InputEvent>(name, kind::INPUT), want, "{name}");
     }
+    let pen: p::PenInput = decode("pen_move.bin", kind::PEN);
+    assert!(pen.usable() && pen.phase == "move");
+    assert_eq!(pen.samples.unwrap()[0], p::PenSample { x: 0.5, y: 0.25, p: Some(0.42), alt: Some(0.9), az: Some(0.3) });
+    assert_eq!(decode::<p::PenInput>("pen_leave.bin", kind::PEN), p::PenInput { phase: "leave".into(), samples: None });
     assert_eq!(decode::<p::TrackpadGesture>("gesture.bin", kind::GESTURE).gesture, "swipeUp");
     use sill_windows::clipboard::{from_device, Ask};
     assert_eq!(from_device(split(&swift("clipboard_sub.bin")).1), Ask::Subscribe);
@@ -246,6 +250,30 @@ fn write_rust_fixtures() {
     w("cursor.bin", p::message(kind::CURSOR_SHAPE, TS, false, &cursor::blob(1.5, 2.0, 32.0, 32.0, &[0x89, 0x50, 1])));
     w("pointer.bin", json(kind::MAC_POINTER, &p::MacPointer { x: Some(0.25), y: Some(0.5), inside: true, seen: 12 }));
     w("pointer_off.bin", json(kind::MAC_POINTER, &p::MacPointer { x: None, y: None, inside: false, seen: 12 }));
+    #[cfg(not(feature = "sound"))]
+    {
+        // Opus: a quiet 440 Hz tone with one loud click at exactly half a second, for Apple's decoder.
+        use sill_windows::audio::{format_message, packet_message, Opus, FRAMES};
+        let mut opus = Opus::new().unwrap();
+        let mut packets = Vec::new();
+        for block in 0..100 {
+            let pcm: Vec<i16> = (0..FRAMES)
+                .flat_map(|i| {
+                    let n = block * FRAMES + i;
+                    let v = if n == 24_000 { 30_000 } else { ((n as f64 / 48_000.0 * 440.0 * std::f64::consts::TAU).sin() * 1000.0) as i16 };
+                    [v, v]
+                })
+                .collect();
+            let p = opus.encode(&pcm).unwrap();
+            packets.extend_from_slice(&(p.len() as u16).to_be_bytes());
+            packets.extend_from_slice(&p);
+            if block == 0 {
+                w("opus_packet.bin", packet_message(7, 9, true, &p, TS));
+            }
+        }
+        w("opus_tone.packets", packets);
+        w("opus_format.bin", format_message(7, &opus.cookie, opus.priming));
+    }
     #[cfg(feature = "sound")]
     {
     let mut eld = sill_windows::audio::Eld::new().unwrap();
