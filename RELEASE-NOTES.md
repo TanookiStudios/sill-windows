@@ -1,14 +1,14 @@
-Sill for Windows 0.2.3 updates the About Maddie note.
+Sill for Windows 0.3.0 adds Apple Pencil pressure and tilt.
 
-- **About Maddie** (right-click the Sill icon by the clock) now says why tips matter, and thanks Fabian Haecker, whose testing and bug reports fixed second monitors, HDR screens and sideways screens.
-- **Tip for iPhone users:** on a tall, portrait monitor, the iPhone's trackpad moves faster up and down than across. Turn on Larger Picture in Sill's settings on the iPhone and both directions match.
-- **From 0.2.2:** a screen that comes through black switches to Windows' own screen copy.
+- **Apple Pencil pressure and tilt.** Drawing apps on the PC now get how hard you press and how you lean the Pencil. On the iPad you need Sill 0.7 or later: open its Settings and turn on **Pencil Pressure and Tilt**.
+- **Holding still works.** A Pencil or finger held still no longer lifts by itself partway through a slow line or a long press.
+- **Sound is ready on the PC's side.** It's now in the download, in a free format called Opus. You won't hear anything yet: Sill's iPad app has to learn to play that format first.
 
-If you have 0.1.x or 0.2.x, Sill offers this update by itself.
+If you have an older copy, Sill offers this update by itself.
 
 - **SillSetup.exe** is the installer. Start here. **SillSetup-arm64.exe** is for Windows on ARM PCs.
 - **SillHost.exe** and **SillHost-arm64.exe** are there so older copies can update themselves.
 
-Sound isn't in these downloads. Windows will show a blue warning because the program isn't signed yet. Click More info, then Run anyway. If Smart App Control blocks it, see the help page.
+Windows will show a blue warning because the program isn't signed yet. Click More info, then Run anyway. If Smart App Control blocks it, see the help page.
 
 Setup steps are at https://sillforwindows.tanookistudios.com
